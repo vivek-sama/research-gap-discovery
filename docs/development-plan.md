@@ -1,0 +1,32 @@
+# Development and repository plan
+
+**Deadline target:** November 16, 2026. This is a small working research prototype, not a production SaaS platform.
+
+## Milestones
+
+1. **Repository and environment:** Docs, ignore rules, Windows clone, VS Code, virtual environment, local credential configuration. No pipeline code until design approval.
+2. **Discovery:** AI query generation, OpenAlex/Semantic Scholar connectors, filtering/deduplication, one bounded citation round. Validate independently from the four known titles.
+3. **Full-text extraction:** Authorized PDF acquisition and manual upload, reliable page-by-page text, handling abstract-only documents.
+4. **Paper analysis:** Structured extraction of objectives, findings, significant author-stated gaps, evidence and inferred follow-ups; test against four-paper benchmark.
+5. **Cross-paper synthesis:** Group overlapping questions and surface contradictions while preserving paper-level attribution.
+6. **Gap verification:** Targeted searches for answering studies, conservative status classification, human approval and rejection history.
+7. **Reporting + evaluation:** Single HTML report and optional Excel workbook; benchmark metrics, costs, failure cases, demo notes.
+
+## Workflow
+
+- Protect a stable **main** branch by using short-lived **feature/** branches once coding starts.
+- Proposed branch sequence: feature/paper-discovery, feature/pdf-extraction, feature/ai-analysis, feature/gap-verification, feature/reporting.
+- Prefer a small focused commit for each testable milestone. Merge only after checking tests and changes.
+- Do not commit .env, API keys, local PDFs, SQLite data, or generated exports.
+- The project stays private during active research; publication of code, quotes, or reports requires a rights/confidentiality review.
+
+## Initial demo priorities
+
+1. Working extraction and verified gaps on 4–5 papers.
+2. Independent topic-only discovery.
+3. One defensible HTML report with approximately five promising opportunities.
+4. Expand toward 20–50 papers only if quality, source access, and free-tier quotas allow.
+
+## Current status
+
+Repository scaffolding only. No model/API choice, data schema, package dependencies, or Python code is finalized yet.

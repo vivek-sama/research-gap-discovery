@@ -1,2 +1,50 @@
-# research-gap-discovery
-Automated academic literature analysis and research gap discovery using AI
+# Research Gap Discovery Pipeline
+
+**Status:** Planning and repository setup — no pipeline implementation yet.
+
+A Python research tool being planned to support an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
+
+## Initial research scope
+
+- **Topic:** AI in venture capital, including startup evaluation, startup outcome prediction, investor behavior, information asymmetry, and investment decision-making.
+- **Publication years:** 2020 onward.
+- **Literature:** Peer review is **not** required; SSRN working papers and preprints are eligible.
+- **Test set:** Four previously reviewed papers, plus an independent search from the topic alone.
+- **Pilot size:** 4–5 papers; then expand to approximately 20–50 if reliability and access permit.
+- **Primary output:** One consolidated HTML report of approximately five well-supported research opportunities, with an optional single-workbook Excel export.
+- **Budget:** Prefer free services; paid API usage must be opt-in and capped at **$10 total**.
+- **First demonstration target:** November 16, 2026.
+
+## Planned process
+
+1. Generate search queries from a broad research topic; permit optional user keywords.
+2. Discover academic papers through OpenAlex / Semantic Scholar metadata, prioritizing SSRN-related research and other suitable sources.
+3. Follow relevant citations and references for one bounded discovery round; deduplicate and filter results.
+4. Retrieve accessible full texts, or accept manual PDF uploads for inaccessible papers. Mark abstract-only coverage explicitly.
+5. Extract each paper's research objective, main findings, significant limitations, unanswered questions, and supporting passages/page references.
+6. Compare papers to propose both author-stated and AI-inferred candidate gaps.
+7. Search again for evidence that each leading gap was addressed, partially addressed, or remains uncertain.
+8. Rank academic importance, strength of evidence, apparent novelty, and feasibility **separately**.
+9. Generate an HTML report and optional Excel export for human review and final approval.
+
+**Research integrity:** The system will never treat absence of results as proof that a topic has never been researched. Every reported gap needs traceable evidence, publication context, and a verification status.
+
+## Repository organization
+
+- **docs/** — requirements, architecture, development milestones, evaluation plan.
+- **src/discovery/** — future academic search and citation discovery.
+- **src/extraction/** — future PDF/text extraction.
+- **src/analysis/** — future per-paper and cross-paper analysis.
+- **src/verification/** — future gap re-search and classification.
+- **src/reporting/** — future HTML and Excel exports.
+- **tests/** — future automated tests and benchmark fixtures.
+- **data/** — local-only PDFs, caches, and database files (ignored by Git).
+- **reports/** — local generated HTML and Excel outputs (ignored by Git).
+
+## Development approach
+
+Build locally on Windows with Python and VS Code. Implement and test one component at a time using feature branches; keep **main** stable. Do not add pipeline code until the requirements and design are reviewed.
+
+The repository is currently **private**. Do not commit API keys, full-text PDFs, unpublished material, private notes, or generated datasets. Share public-facing results only after an explicit review of source rights and sensitive information.
+
+See [project requirements](docs/project-requirements.md), [architecture](docs/architecture.md), [evaluation plan](docs/evaluation-plan.md), and [development plan](docs/development-plan.md).

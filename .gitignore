@@ -218,3 +218,35 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Research Gap Discovery: local data, generated artifacts, and credentials
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Input PDFs and research data stay local
+data/*
+!data/.gitkeep
+*.pdf
+
+# Generated reports stay local
+reports/*
+!reports/.gitkeep
+
+# Local databases and exports
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.xlsx
+*.xls
+*.csv
+*.parquet
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+desktop.ini
