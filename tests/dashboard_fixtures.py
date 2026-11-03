@@ -30,10 +30,10 @@ def populate_dashboard(store):
     replies = []
     for index in range(4):
         evidence = [{"quote": QUOTE, "page_number": index + 1}]
-        gaps = [{"question": f"Synthetic unanswered investment question {index + 1}?", "kind": "explicit",
+        gaps = [{"question": "Synthetic unanswered investment question about independent accuracy evaluation?" if index == 0 else f"Synthetic unanswered investment question {index + 1}?", "kind": "explicit",
                  "reason_unanswered": "Independent datasets need further evaluation in this synthetic fixture.", "evidence": evidence}]
         if index == 0:
-            gaps.append({"question": "Synthetic alternative wording for independent accuracy evaluation?", "kind": "inferred",
+            gaps.append({"question": "Synthetic unanswered investment question about independent accuracy evaluation across datasets?", "kind": "inferred",
                          "reason_unanswered": "A deliberately synthetic interpretation for review testing.", "evidence": evidence})
         value = {"research_objective": {"text": "Evaluate investment decision accuracy", "evidence": evidence},
                  "main_findings": [{"text": "The fixture proposes testing; no empirical result is asserted.", "evidence": evidence}],

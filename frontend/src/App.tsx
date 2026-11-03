@@ -10,6 +10,7 @@ import Opportunities from './pages/Opportunities';
 import Reports from './pages/Reports';
 import ReportViewer from './pages/ReportViewer';
 import Settings from './pages/Settings';
+import GuidedReview, { GuidedPaperPicker } from './pages/GuidedReview';
 
 const navigation: { path: string; label: string; icon: IconName }[] = [
   { path: 'dashboard', label: 'Dashboard', icon: 'dashboard' }, { path: 'library', label: 'Paper Library', icon: 'library' },
@@ -49,15 +50,19 @@ export default function App() {
   }, []);
   const [path, query = ''] = route.replace(/^#\//, '').split('?');
   const paper = /^papers\/(paper-[a-f0-9]{32})$/.exec(path);
+  const guidedPaper = /^review\/(paper-[a-f0-9]{32})$/.exec(path);
+  const guided = path === 'review' || !!guidedPaper;
   const report = /^reports\/(report-[a-f0-9]{32})$/.exec(path);
   const current = paper ? 'library' : report ? 'reports' : path;
   const label = paper ? 'Paper workspace' : report ? 'Research report' : navigation.find(n => n.path === current)?.label || 'Page not found';
   function reloadData() {
-    if (dirtyRef.current && !window.confirm('Refresh saved records and discard unsaved changes in this window?')) return;
+    if (dirtyRef.current && !window.confirm('Refresh saved records? Unsaved guided changes remain in browser recovery; other unsaved workspace edits will be discarded.')) return;
     dirtyRef.current = false; setRefresh(v => v + 1);
   }
   let page: ReactNode = null;
-  if (paper) page = <Workspace key={paper[1]} paperId={paper[1]} query={query} refresh={refresh} onDirty={onDirty}/>;
+  if (guidedPaper) page = <GuidedReview key={guidedPaper[1]} paperId={guidedPaper[1]} refresh={refresh} onDirty={onDirty}/>;
+  else if (path === 'review') page = <GuidedPaperPicker refresh={refresh}/>;
+  else if (paper) page = <Workspace key={paper[1]} paperId={paper[1]} query={query} refresh={refresh} onDirty={onDirty}/>;
   else if (report) page = <ReportViewer key={report[1]} reportId={report[1]} refresh={refresh}/>;
   else if (current === 'dashboard') page = <Dashboard refresh={refresh}/>;
   else if (current === 'library') page = <Library refresh={refresh}/>;
@@ -67,8 +72,8 @@ export default function App() {
   else if (current === 'settings' && session.data) page = <Settings session={session.data}/>;
   else page = <ErrorState message="This page is not available. Use the navigation to return to your paper library."/>;
   return <><a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to main content</a>
-    <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`} aria-label="Main navigation"><a className="brand" href="#/dashboard"><span className="brand-mark"><Icon name="book" size={26}/></span><span>Research Gap<span>Discovery</span></span></a><div className="sidebar-topic"><span className="eyebrow">Active research topic</span><strong>AI in Venture Capital</strong><span className="topic-line"/></div><nav>{navigation.map(n => <a key={n.path} className={current === n.path ? 'active' : ''} aria-current={current === n.path ? 'page' : undefined} href={`#/${n.path}`}><Icon name={n.icon}/><span>{n.label}</span>{current === n.path && <span className="nav-indicator"/>}</a>)}</nav><div className="sidebar-footer"><span className="local-status"><span className="status-dot"/>Local research workspace</span><p>Your evidence. Your judgment.</p><small>No research API requests</small></div></aside>
-    <div className="application"><header className="app-header"><button className="icon-button menu-button" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={() => setMobileMenu(v => !v)}>☰</button><nav aria-label="Breadcrumb" className="breadcrumb"><a href="#/dashboard">Workspace</a><Icon name="chevron" size={13}/>{paper && <><a href="#/library">Paper Library</a><Icon name="chevron" size={13}/></>}<span>{label}</span></nav><div className="header-right">{session.data && <SourceBadge source={session.data.source}/>}<button className="icon-button" aria-label="Refresh saved records" title="Refresh saved records" onClick={reloadData}><Icon name="refresh" size={18}/></button><span className="researcher-avatar" title="Local researcher workspace">R</span></div></header>
+    <aside hidden={guided} className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`} aria-label="Main navigation"><a className="brand" href="#/dashboard"><span className="brand-mark"><Icon name="book" size={26}/></span><span>Research Gap<span>Discovery</span></span></a><div className="sidebar-topic"><span className="eyebrow">Active research topic</span><strong>AI in Venture Capital</strong><span className="topic-line"/></div><nav>{navigation.map(n => <a key={n.path} className={current === n.path ? 'active' : ''} aria-current={current === n.path ? 'page' : undefined} href={`#/${n.path}`}><Icon name={n.icon}/><span>{n.label}</span>{current === n.path && <span className="nav-indicator"/>}</a>)}</nav><div className="sidebar-footer"><span className="local-status"><span className="status-dot"/>Local research workspace</span><p>Your evidence. Your judgment.</p><small>No research API requests</small></div></aside>
+    <div className={`application ${guided ? "application-guided" : ""}`}><header className="app-header"><button hidden={guided} className="icon-button menu-button" aria-label="Toggle navigation" aria-expanded={mobileMenu} onClick={() => setMobileMenu(v => !v)}>☰</button><nav aria-label="Breadcrumb" className="breadcrumb"><a href="#/dashboard">Workspace</a><Icon name="chevron" size={13}/>{paper && <><a href="#/library">Paper Library</a><Icon name="chevron" size={13}/></>}<span>{guided ? "Guided research review" : label}</span></nav><div className="header-right">{session.data && <SourceBadge source={session.data.source}/>}<button className="icon-button" aria-label="Refresh saved records" title="Refresh saved records" onClick={reloadData}><Icon name="refresh" size={18}/></button><span className="researcher-avatar" title="Local researcher workspace">R</span></div></header>
     <main id="main-content" tabIndex={-1} className={`main-content ${paper ? 'main-workspace' : ''}`}>
       {session.data?.source.kind === 'synthetic' && <div className="synthetic-banner" role="status">Synthetic demonstration — invented fixture papers for software testing. These are not academic findings.</div>}
       {session.loading ? <Loading label="Connecting to saved research…"/> : session.error ? <ErrorState message={session.error} retry={session.reload}/> : page}

@@ -1,0 +1,48 @@
+/* One decision in focus; the detailed workspace remains available. */
+[hidden] { display: none !important; }
+.application.application-guided { margin-left: 0; }
+.guided-content { max-width: 900px; margin: 0 auto; }
+.guided-top, .guided-next, .guided-question-heading, .guided-save, .guided-summary-row { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+.guided-top { margin-bottom: 24px; font-size: 13px; }
+.guided-intro { margin: 28px 0; }
+.guided-intro h1 { font-size: clamp(24px, 3vw, 32px); line-height: 1.35; margin: 12px 0; }
+.guided-intro p { color: #53657e; line-height: 1.7; }
+.guided-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 24px; }
+.guided-steps button { display: flex; align-items: center; gap: 10px; padding: 14px; border: 1px solid #dce4ee; border-radius: 10px; background: white; color: #53657e; text-align: left; cursor: pointer; font: inherit; font-size: 13px; }
+.guided-steps button span { display: grid; place-items: center; background: #f0f4fa; border-radius: 50%; width: 25px; height: 25px; flex-shrink: 0; }
+.guided-steps button[aria-current="step"] { border-color: #467bea; color: #1c4eaa; background: #f3f7ff; font-weight: 600; }
+.guided-save { padding: 15px 18px; background: #edf6f2; border-radius: 10px; margin: 18px 0 10px; color: #275b49; font-size: 13px; }
+.guided-save small { display: block; margin-top: 5px; }
+.guided-save p { margin: 7px 0 0; line-height: 1.6; }
+.guided-save.save-failed { color: #803a24; background: #fff2e9; align-items: flex-start; }
+.guided-content > section > .panel, .guided-picker { margin-bottom: 20px; }
+.guided-picker h2 { margin: 15px 0; line-height: 1.45; }
+.guided-picker .button-row { margin-top: 20px; gap: 22px; }
+.guided-content .panel h2 { font-size: 18px; margin-top: 0; }
+.guided-context, .guided-objective { padding: 10px 0; line-height: 1.7; }
+.guided-context + .guided-context, .guided-objective + .guided-objective { border-top: 1px solid #e3e9f0; margin-top: 15px; }
+.guided-content details { margin: 14px 0; }
+.guided-content summary { cursor: pointer; color: #53657e; font-size: 13px; }
+.guided-question-heading { margin: 30px 0 15px; }
+.guided-question h1 { font-size: clamp(23px, 3vw, 30px); line-height: 1.5; margin: 0 0 18px; letter-spacing: -.5px; }
+.guided-question h2 { margin-top: 30px !important; font-size: 15px !important; }
+.guided-question > p { line-height: 1.75; }
+.guided-quotation { padding: 22px; background: #f6f8fc; border-left: 3px solid #6288cb; border-radius: 8px; margin: 22px 0; }
+.guided-quotation blockquote { margin: 18px 0; font-size: 17px; line-height: 1.8; color: #263e5f; }
+.guided-quotation p { line-height: 1.6; }
+.guided-decisions { border-top: 1px solid #e3e9f0; padding-top: 24px; margin-top: 25px; }
+.guided-overlap { border: 1px solid #e4d8b8; border-radius: 10px; padding: 18px 22px; background: #fffbf0; margin: 20px 0; }
+.guided-overlap p { margin-top: 0; font-size: 14px; line-height: 1.7; }
+.guided-next { margin: 25px 0; }
+.guided-summary-row { padding: 18px 0; border-bottom: 1px solid #e8edf4; line-height: 1.7; }
+.guided-summary-row:last-child { border-bottom: 0; }
+.guided-summary-row button { flex-shrink: 0; }
+@media (max-width: 700px) {
+  .guided-steps { gap: 6px; }
+  .guided-steps button { padding: 10px 7px; flex-direction: column; text-align: center; font-size: 11px; }
+  .guided-save, .guided-summary-row { flex-direction: column; align-items: stretch; gap: 12px; }
+  .guided-top { font-size: 11px; gap: 12px; }
+  .guided-question { padding: 20px; }
+  .guided-quotation { padding: 17px; }
+  .guided-decisions .button { flex-grow: 1; }
+}

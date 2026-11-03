@@ -24,8 +24,11 @@ Then launch with one command:
 Your browser opens **http://127.0.0.1:8765**. The launcher uses the existing
 virtual environment at `%LOCALAPPDATA%\venvs\research-gap-discovery`, outside
 OneDrive. It defaults to the real `data/technical-evaluation` store. Click
-**Review 5 questions** to begin, then **Save Draft** to keep progress. **Finalize
-Review** is a separate, explicit approval action.
+**Start Reviewing Research**, choose a paper, then follow **Understand the
+Paper → Review Questions → Review Summary**. Keep, reject and edit decisions
+save automatically. **Finalize Research Review** remains a separate, explicit
+approval action. The detailed paper workspace is still available for advanced
+review.
 
 The [dashboard guide](docs/research-dashboard.md) covers setup, review, evidence,
 reports and troubleshooting. For frontend development, use the same launcher

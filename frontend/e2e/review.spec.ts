@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
+import { resetFixture } from './fixture';
 
 test.describe.configure({ mode: 'serial' });
+test.beforeAll(async ({ request }) => { await resetFixture(request); });
 const questions = (page: Page) => page.locator('[data-testid="interpretation-card"][data-role="gaps"]');
 async function save(page: Page) {
   await page.getByRole('button', { name: 'Save Draft', exact: true }).click();
@@ -32,7 +34,9 @@ test('review flow saves, reloads, edits, rejects, merges and explicitly approves
   await page.getByRole('button', { name: 'Original PDF', exact: true }).first().click();
   await expect(page.locator('iframe')).toHaveAttribute('src', /\/api\/papers\/paper-[a-f0-9]+\/pdf#page=1/);
   await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
-  await page.getByRole('link', { name: 'Review 5 questions' }).click();
+  await page.getByRole('link', { name: 'Start Reviewing Research' }).click();
+  const workspace = await page.locator('.guided-picker').filter({ hasText: '5 suggested questions' }).getByRole('link', { name: 'Open detailed workspace' }).getAttribute('href');
+  await page.goto(`/${workspace}?tab=questions`); // Preserve the detailed workspace's existing question-tab deep link across reloads.
   await expect(questions(page)).toHaveCount(5);
   await questions(page).first().getByRole('button', { name: 'Keep', exact: true }).click();
   await expect(questions(page).first().getByRole('checkbox')).not.toBeChecked();

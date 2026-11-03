@@ -72,43 +72,64 @@ question formulations, and zero researcher-approved questions:
 analyses. Saved provisional segments are reported separately. Candidate counts
 describe formulations, not unique verified gaps or established novelty.
 
-## Review a paper and save progress
+## Guided review and automatic saving
 
-1. Click **Review 5 questions**, or search the Paper Library by title, author,
-   DOI or year. Filters distinguish relevance, PDF access, analysis and review.
-2. Open the paper workspace. Use Overview, Research Questions, Evidence,
-   Original PDF and Review History. Technical hashes/model IDs and extraction
-   diagnostics are under expandable Technical Details.
-3. Read a question and click a supporting passage. The evidence viewer opens the
-   recorded physical page and highlights the quotation in extracted text. On a
-   narrow screen, it switches to the Evidence tab. The native PDF can be opened
-   alongside it or in a new tab at the physical page. Extraction order can differ
-   from PDF layout; exact in-PDF highlighting is not implemented.
-4. **Keep** selects an interpretation for your draft. It does not approve it.
-   **Edit** changes wording, attribution, rationale and structured quote/page
-   fields; substantive changes require an explanation. **Reject** records a
-   reason. **Leave pending** clears the selection.
-5. **Merge** lets you compare two or more formulations, write one question and
-   explain the consolidation. Source IDs and original interpretations remain
-   preserved. All distinct proposed passages are collected; if more than three
-   remain, explicitly choose which to include. The tool never silently drops
-   excess evidence or decides that similar questions mean the same thing.
-6. Click **Save Draft**. The existing `apply_review(..., approve=False)` persists
-   a revision and append-only history. Reloading or reopening the browser restores
-   the draft. Browser navigation warns before discarding unsaved applied edits.
-   Canceling an edit dialog discards that dialog's unapplied changes.
+1. On Dashboard, click **Start Reviewing Research** and **Open Paper**.
+2. **Understand the Paper** shows saved objectives, findings and limitations.
+   Additional saved descriptions and technical details stay collapsed. Choose
+   the supported research objective if you intend to finalize later. Incomplete
+   analysis is labeled provisional; the second real paper has no invented summary.
+3. **Review Questions** presents one suggested question at a time, its saved
+   explanation, an exact quotation and the physical PDF page. **View in original
+   paper** opens the verified local PDF at that page. A checked quotation means
+   its location was found, not that its interpretation or novelty was confirmed.
+4. **Keep for Further Research** selects for a draft, without approving anything.
+   **Not Useful** asks for a rejection reason. **Edit** preserves the original
+   interpretation and supports wording, attribution, explanation and evidence
+   corrections; substantive changes need an explanation. Use **Next Question**
+   or **Previous Question** to navigate; leaving a question pending is allowed.
+5. Decisions save automatically through the existing draft endpoint. Wait for
+   **Progress saved automatically**. Reopening the same paper restores its saved
+   draft and, in the same browser/origin, the last stage/question visited.
+6. A possible overlap offers **Compare Questions** side by side. Choose **Keep
+   both**, **Keep only Question …** (with a reason for rejecting the other),
+   **Leave undecided**, or **Merge them**. Merging requires your consolidated
+   wording, attribution, explanation and evidence. Original IDs are retained;
+   all distinct passages are collected. If more than three remain, choose the
+   passages explicitly before saving. Similar wording never triggers a merge.
+7. **Review Summary** separates kept, rejected and pending questions, overlap
+   suggestions and the supporting paper. Return to any question or choose the
+   separate **Finalize Research Review** action when ready.
 
-Two windows cannot silently overwrite one another: saving supplies the last
-revision ID, and a stale revision returns a conflict. Reload the saved draft
-after preserving any unsaved wording you still need. Use **one application
-instance per data directory** and avoid concurrent CLI/database writes. OneDrive
-file synchronization is not multi-writer database synchronization.
+If saving fails, the error stays visible and the edited draft stays on screen.
+A source-specific recovery copy in this browser restores unsaved applied changes
+on reload. **Retry saving** uses the original revision; it cannot silently
+replace another window's newer review. After an uncertain response, the app reads
+back the database before offering a retry, avoiding duplicate saved revisions.
+If there is a conflict, preserve the wording you need, then explicitly choose
+**Reload saved review** to discard the recovery copy. Recovery is removed after
+successful persistence. If browser storage is disabled/full, a warning says to
+keep the window open until saving succeeds. Clearing browser data removes unsaved
+recovery and navigation position, but never the database's saved reviews. Use the
+same local URL/port to resume browser recovery. Canceling an edit dialog discards
+only that dialog's unapplied changes.
+
+All six sidebar pages remain available from Dashboard. **Open detailed workspace**
+on the picker or guide opens the existing Overview, Research Questions, Evidence,
+Original PDF and Review History tools. This advanced workspace retains manual
+**Save Draft** and its extracted-page evidence viewer; guided review needs no
+JSON downloads or terminal commands. Append-only review history is shared between
+both interfaces.
+
+Use one application instance per data directory. Saving supplies the last
+revision ID, and stale writes return a conflict. Avoid concurrent CLI/database
+writes. OneDrive synchronization is not multi-writer database synchronization.
 
 ## Final approval
 
-On Overview, keep exactly one supported objective and any findings/limitations
-you want included. On Research Questions, select at most three final questions.
-Then choose **Finalize Review** and:
+In **Understand the Paper**, choose exactly one supported objective. Keep up to
+three final questions, then open **Review Summary → Finalize Research Review**
+(or **Finalize Review** in the detailed workspace) and:
 
 - Enter your reviewer name.
 - Explicitly approve every selected interpretation.
@@ -224,6 +245,7 @@ Validation commands (existing Python environment active):
 $env:PYTHONPATH = Join-Path (Get-Location) 'src'
 python -m unittest discover -s tests -q
 npm.cmd --prefix frontend test
+npm.cmd --prefix frontend run typecheck
 npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend run test:browser
 ```
@@ -237,19 +259,23 @@ search Library → open a paper → Keep/Edit → Save Draft → reload → insp
 evidence/PDF → inspect History → generate/open a report. Test final approval with
 synthetic data only until you personally intend to approve a real interpretation.
 
-Validated on Windows with Python 3.15.2: **250 Python tests** (all 238 earlier
-tests plus 12 report-presentation tests), **24 frontend tests**, production build/type checks, and
-**3 Chrome browser tests**. Production-like and development startup/cleanup both
-passed. A separate real-data browser check displayed the two PDFs and five
-provisional formulations, highlighted a source quotation and generated a report;
-it saved no real review decisions. In-PDF highlighting and graphical selection
-among competing checkpoint versions remain outside this MVP.
+Validated on Windows with Python 3.15.2: **250 Python tests**, **35 frontend unit
+tests** (including all 24 earlier tests), TypeScript checks, production build,
+and **12 Chrome browser tests**. The guided-review update adds coverage for
+autosave, recovery, conflicting revisions,
+lost responses, source isolation, quotation checks and overlap suggestions.
+Chrome tests use temporary synthetic databases, including explicit approval of
+synthetic claims only. They exercise the guided flow, question-by-question
+navigation, edits/rejections, reload persistence, failed saves, lost responses,
+comparison/merging, evidence links, missing analysis, final approval failures,
+and the existing advanced review/report/mobile workflow. No research-engine or
+production API rules changed, and no dependencies were added.
 
-The report-presentation update adds tests for snapshot counts, missing analyses,
-provisional/approved distinctions, frozen historical decisions, quotations,
-grouped history, escaping, collapsed audit details, standalone assets and print
-styles. Browser validation includes reading an in-app report, expanding history,
-opening an older version, returning to Dashboard, downloading HTML, opening that
-file independently of localhost and checking its print layout. Regeneration is
-tested with synthetic data only; real database records and original report files
-remain unchanged during this presentation milestone.
+A separate read-only Chrome check confirmed the two actual papers, five pending
+suggestions, source PDF access, overlap comparison and the second paper's missing
+analysis. It saved no decisions, approved no interpretations and regenerated no
+reports. Hash checks confirmed all 43 protected files (credentials, request
+ledger, database and existing report artifacts) remained unchanged.
+In-PDF highlighting and graphical selection among competing checkpoint versions
+remain outside this MVP. Browser recovery is local to the current browser and
+origin; saved drafts live in the existing SQLite database.
