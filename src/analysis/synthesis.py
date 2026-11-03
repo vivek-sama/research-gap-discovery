@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
+from analysis.status import usable_analysis
 from processing.records import ProcessingError, now, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, refs, text
 
@@ -26,7 +27,7 @@ def source_catalog(analyses, store):
     """Recheck quotes on persisted pages; do not trust a supplied verified label."""
     claims, evidence, papers, warnings = {}, {}, {}, []
     for analysis in analyses:
-        if analysis.get("status") != "analyzed":
+        if not usable_analysis(analysis):
             continue
         ident = analysis["paper_id"]
         if ident in papers:
@@ -34,6 +35,8 @@ def source_catalog(analyses, store):
         papers[ident] = {"paper_id": ident, **analysis["paper"], "analysis_scope": analysis["analysis_scope"],
                          "content_hash": analysis["content_hash"], "analysis_id": analysis.get("analysis_id"),
                          "model": analysis.get("model"), "prompt_version": analysis.get("prompt_version")}
+        papers[ident].update(analysis_status=analysis["status"], researcher_review=analysis.get("researcher_review"),
+                            original_ai_analysis_status=analysis.get("original_ai_analysis_status", "completed"))
         extraction = store.get("extraction", ident, version=analysis.get("extraction_version"), content_hash=analysis["content_hash"]) or {}
         pages = {p["page_number"]: p["text"] for p in extraction.get("pages", [])}
         groups = [("gap", gap) for gap in analysis.get("gaps", [])]
@@ -55,6 +58,8 @@ def source_catalog(analyses, store):
                                 "text": claim.get("question", claim.get("text", "")),
                                 "gap_kind": claim.get("kind"), "evidence_ids": located,
                                 "source_validation_status": claim.get("validation_status", "unverified"),
+                                "source_analysis_status": analysis["status"],
+                                "researcher_approved": claim.get("researcher_approved", False),
                                 "warnings": claim.get("warnings", [])}
     return {"papers": papers, "claims": claims, "evidence": evidence, "warnings": list(dict.fromkeys(warnings))}
 

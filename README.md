@@ -67,3 +67,15 @@ python -m research demo --excel
 
 Open `reports/research-intelligence-demo/research-report.html` locally. The optional
 workbook is in the same folder; generated outputs and source PDFs stay ignored.
+
+Saved paper segments can also be reviewed without a successful Gemini
+consolidation request. The [offline researcher review guide](docs/offline-segment-review.md)
+explains the local browser interface, evidence checks, explicit approval and
+separate `researcher_reviewed_from_segment_results` status:
+
+```powershell
+python -m research.segment_review --data-dir data/technical-evaluation prepare --all --excel
+```
+
+The command prints the local review index path. Original segment interpretations
+remain provisional until the researcher approves them; no API calls are made.

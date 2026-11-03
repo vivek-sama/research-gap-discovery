@@ -107,3 +107,22 @@ First develop against the AI-in-venture-capital paper; modular boundaries are in
 - `RESEARCH_DATA_DIR` optionally selects a local directory without moving existing
   data. SQLite online backup creates a consistent snapshot; OneDrive remains
   file synchronization, not simultaneous database replication.
+
+## Offline segment review boundary
+
+- `analysis.review` reconstructs saved checkpoint identities from the original
+  PDF, extraction/model/prompt versions and segmentation policy. Immutable
+  source snapshots preserve original outputs and response fingerprints.
+- A static `reporting.segment_review` form edits local decisions and downloads
+  JSON. `research.segment_review` imports drafts, rechecks quotes/pages and
+  source hashes, and requires explicit reviewer and CLI approval to publish a
+  separate `analysis_reviewed` artifact. Revisions and review history are retained.
+- `analysis.status` keeps completed AI analysis and
+  `researcher_reviewed_from_segment_results` distinguishable. Downstream
+  synthesis accepts only usable analyses, revalidates evidence and preserves
+  mixed source provenance. Original AI completion status is never upgraded by
+  mechanically combining segments.
+- Review has no API client or credential-loading path. Technical reports and
+  optional workbooks can expose provisional evidence while confirmed downstream
+  results exclude unapproved segment interpretations. See the
+  [review guide](offline-segment-review.md) for commands and limitations.

@@ -10,6 +10,7 @@ import time
 from uuid import UUID
 
 from analysis.paper import PaperAnalyzer
+from analysis.status import latest_analysis, usable_analysis
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError
 from discovery.pipeline import Options, discover
@@ -132,7 +133,7 @@ def main(argv=None):
         for paper in selected:
             acquired = Acquirer(store, downloader).acquire(paper, approved=args.approve_downloads)
             extraction = Extractor(store).extract(paper, acquired)
-            old = store.get("analysis", paper_id(paper), content_hash=None)
+            old = latest_analysis(store, paper_id(paper))
             if old and old.get("content_hash") == extraction.get("content_hash") and old.get("extraction_version") == extraction.get("extraction_version"):
                 analysis = {**old, "cache_hit": True}
             elif args.approve_live and args.confirm_paper_match and extraction.get("status") in {"extracted", "partial"}:
@@ -141,7 +142,7 @@ def main(argv=None):
             else:
                 analysis = {"status": "not_analyzed", "errors": ["Requires an authorized extracted PDF, source identity confirmation and live approval."]}
             processing.append({"paper_id": paper_id(paper), "acquisition": acquired["status"], "extraction": extraction["status"], "analysis": analysis["status"], "errors": analysis.get("errors", [])})
-            if analysis["status"] == "analyzed":
+            if usable_analysis(analysis):
                 analyses.append(analysis)
         run = build_run(args.topic, store, analyses, discovery=discovery, model=model, sources=sources,
                         verification_approved=args.approve_live, max_verify=args.max_verify, refresh=args.refresh_verification)

@@ -5,6 +5,7 @@ import re
 
 from analysis.evidence import FIELD_CLAIM, compact
 from analysis.synthesis import source_catalog
+from analysis.status import latest_analysis, usable_analysis
 from discovery.models import DiscoveryError, deduplicate
 from processing.records import ProcessingError, now, paper_id, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, text
@@ -19,13 +20,13 @@ ASSESSMENTS = obj({"assessments": array(ASSESSMENT)})
 
 def answering_source(paper, store):
     ident = paper_id(paper)
-    analysis = store.get("analysis", ident)
+    analysis = latest_analysis(store, ident)
     extraction = store.get("extraction", ident, version=analysis.get("extraction_version"), content_hash=analysis["content_hash"]) if analysis else None
     source = {"paper_id": ident, "paper": paper.to_dict(), "scope": "abstract_only" if paper.abstract else "metadata_only",
               "abstract": paper.abstract, "claims": [], "evidence": [], "pages": []}
-    if analysis and extraction and analysis.get("status") == "analyzed":
+    if analysis and extraction and usable_analysis(analysis):
         catalog = source_catalog([analysis], store)
-        source.update(scope=analysis["analysis_scope"], claims=list(catalog["claims"].values()),
+        source.update(scope=analysis["analysis_scope"], analysis_status=analysis["status"], claims=list(catalog["claims"].values()),
                       evidence=list(catalog["evidence"].values()), pages=extraction.get("pages", []))
     return source
 

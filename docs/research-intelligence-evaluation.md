@@ -1,5 +1,59 @@
 # Research-intelligence validation handoff
 
+## November 3: offline segment-review evaluation
+
+The current complete suite passes **204 tests** on the existing Windows/Python
+3.15.2 environment: all 171 earlier tests and 33 new offline-review tests. The
+historical counts and live outcomes below remain recorded as earlier milestones.
+No dependency was added. New tests use synthetic PDFs, mock provider responses,
+temporary stores and blocked socket connections; they never approve real data.
+
+The offline loader recovered **five source-backed question formulations** from
+the fraud/risk-assessment paper's four saved segments (42-page PDF,
+`10.32628/cseit2410787`). These include overlapping empirical-validation
+formulations; one pair is flagged for researcher comparison. All five have
+located quotations on the recorded physical pages, but their interpretation,
+explicit/inferred attribution and distinctness remain provisional. They are not
+five confirmed research gaps. The conceptual-framework paper (43 pages,
+`10.32628/ijsrset241482`) has no segment checkpoints, so the report displays its
+metadata and extraction limitations without invented findings.
+
+The real packet contains a local browser review interface, one consolidated
+technical HTML report, source snapshots, a reusable run JSON and one workbook.
+Unapproved originals are kept outside the usable-analysis catalog. Explicit
+reviewer approval creates `researcher_reviewed_from_segment_results`, preserving
+AI completion status and source provenance separately. Mocked tests demonstrate
+mixed automated/reviewed and two-reviewed-paper synthesis. In the real store,
+**0** automatically completed analyses and **0** approved researcher-reviewed
+analyses exist; no cross-paper findings or literature verification were invented.
+See [offline review instructions](offline-segment-review.md).
+
+All three Gemini credential/model variables are configured; the key was not
+displayed. Both requested model names remain `gemini-3.5-flash`. All four cached
+successful responses independently report `gemini-3.6-flash`, consistent with
+Google's documented alias routing. This does not establish the cause of HTTP
+503. The review guide records official sources, alternatives and a bounded
+proposal requiring separate approval; no model setting was changed.
+
+This task made **0 Gemini, metadata or PDF requests**. The existing ledger
+remains byte-for-byte unchanged at **12/18 Gemini attempts**, **5/8 PDF requests**
+and **0/8 metadata attempts**. The `.env` hash, both acquired PDF hashes, and
+all four original checkpoint responses, versions and creation timestamps were
+checked unchanged. Earlier reports remain available; regenerated packets use
+new directories. Credentials, datasets and generated artifacts stay ignored.
+
+JavaScript syntax and HTML escaping checks passed. Headless Edge failed to
+initialize its GPU process in restricted execution, and a headless Chrome trial
+timed out. No Windows security setting was changed. Actual browser download and
+file-import interactions still need a manual check; CLI import, approval,
+history, validation and exports are covered by automated tests.
+
+Remaining research validation: researcher adjudication of source meaning and
+attribution, the original four benchmark PDFs and independent annotations,
+independent topic-only discovery evaluation, and separately approved bounded
+searches for answering studies. Neither quote matching nor researcher review
+alone establishes novelty or benchmark accuracy.
+
 ## Automated validation
 
 The full Windows/Python 3.15.2 suite passes **157 tests**: all 103 pre-existing

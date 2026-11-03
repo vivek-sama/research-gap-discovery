@@ -42,3 +42,11 @@ append-only human review, one HTML report and an optional workbook. See
 benchmark and independent human annotations remain prerequisites for measured
 research accuracy; the separate public-paper technical demonstration does not
 replace that benchmark.
+
+The offline segment-review fallback now makes saved real-paper interpretations
+available for explicit researcher adjudication without another API request.
+Review approvals are versioned separately from automated consolidation, and
+approved results retain their provenance in downstream synthesis. The
+[review guide](offline-segment-review.md) documents browser/CLI steps. Real-paper
+approval, the original benchmark annotations and independent novelty assessment
+remain researcher tasks; implementation does not supply those judgments.

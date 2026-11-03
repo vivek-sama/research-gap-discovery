@@ -7,6 +7,7 @@ import re
 from discovery.models import DiscoveryError
 from .evidence import validate_claim, validate_gap
 from .schema import ANALYSIS_SCHEMA, validate_response
+from .model_provenance import model_provenance
 from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
 from processing.records import ProcessingError, digest, now, paper_id, stable_id
 
@@ -64,6 +65,7 @@ class PaperAnalyzer:
         if not 1000 <= segment_chars <= 96000:
             raise ProcessingError("Analysis segments must be between 1,000 and 96,000 characters.")
         self.segment_chars = segment_chars
+        self.last_model_provenance = None
 
     def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192):
         response = self.transport.request(
@@ -83,6 +85,7 @@ class PaperAnalyzer:
             value = json.loads(raw)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise ProcessingError("Gemini returned blocked, malformed, truncated or incomplete analysis JSON.") from None
+        self.last_model_provenance = model_provenance(self.model, response)
         return value
 
     def _generate(self, payload):
@@ -93,7 +96,7 @@ class PaperAnalyzer:
         payload = {"paper_title": paper.title, "catalog": catalog}
         if payload_bytes(payload) > 180000:
             raise ProcessingError("Consolidation catalog exceeds its bound; checkpoints preserved without truncation.")
-        version = segment_version + ":" + CONSOLIDATION_VERSION
+        version = segment_version + ":" + CONSOLIDATION_VERSION + ":requested=" + self.model
         cache_key = stable_id(content_key, catalog)
         if cached := self.store.get("analysis_consolidation", ident, version, cache_key):
             validate_response(cached["response"])
@@ -106,6 +109,7 @@ class PaperAnalyzer:
                  "catalog_claims": len(catalog["claims"]), "unique_evidence": len(catalog["evidence"]),
                  "input_payload_bytes": payload_bytes(payload), "schema_bytes": payload_bytes(SELECTION_SCHEMA),
                  "output_token_limit": CONSOLIDATION_OUTPUT_TOKENS, "cache_hit": False, **selection_audit}
+        audit["model_provenance"] = self.last_model_provenance
         self.store.put("analysis_consolidation", ident, version, cache_key, {"response": response, "audit": audit})
         return response, audit
 
@@ -113,6 +117,7 @@ class PaperAnalyzer:
                 submission_authorized=False, allow_partial=False):
         ident = paper_id(paper)
         base = {"paper_id": ident, "paper": paper.to_dict(), "model": self.model,
+                "requested_model": self.model,
                 "prompt_version": PROMPT_VERSION, "analysis_timestamp": now(), "gaps": [],
                 "errors": [], "warnings": [], "cache_hit": False,
                 "full_text_available": False, "analysis_scope": "none",
@@ -142,18 +147,24 @@ class PaperAnalyzer:
                 raise ProcessingError("New analysis requires live-call approval, verified free-tier settings and explicit authorization to submit this paper's text.")
             if not self.api_key or not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model or ""):
                 raise ProcessingError("Configure GEMINI_API_KEY and GEMINI_ANALYSIS_MODEL (or GEMINI_MODEL).")
-            raw_segments = []
+            raw_segments, model_sources = [], []
             for index, chunk in enumerate(chunks):
                 chunk_key = stable_id(content_key, index, chunk)
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
                     value = validate_response(checkpoint["response"])
+                    provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
                     value = self._generate({"paper_title": paper.title, "scope": extraction["analysis_scope"],
                                             "segment": index + 1, "segments": len(chunks), "source_fragments": chunk})
                     # Persist completed segments, so a later quota failure is resumable.
-                    self.store.put("analysis_segment", ident, version, chunk_key, {"response": value})
+                    provenance = self.last_model_provenance
+                    self.store.put("analysis_segment", ident, version, chunk_key, {"response": value, "model_provenance": provenance,
+                        "segment_number": index + 1, "total_segments": len(chunks), "source_pdf_hash": checksum,
+                        "extraction_version": extraction["extraction_version"], "segment_chars": self.segment_chars,
+                        "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk]})
                 raw_segments.append(value)
+                model_sources.append(provenance)
             if len(raw_segments) == 1:
                 final = raw_segments[0]
                 consolidation = {"method": "single segment; no consolidation request", "cache_hit": True}
@@ -174,6 +185,8 @@ class PaperAnalyzer:
             base["explicit_unanswered_questions"] = [g for g in base["gaps"] if g["kind"] == "explicit"]
             base["inferred_potential_questions"] = [g for g in base["gaps"] if g["kind"] == "inferred"]
             base["extraction_quality"] = extraction.get("quality", {})
+            base["segment_model_provenance"] = model_sources
+            base["provider_reported_models"] = sorted({p["provider_reported_model"] for p in model_sources if p and p.get("provider_reported_model")})
             return self.store.put("analysis", ident, analysis_version, content_key, base)
         except (ProcessingError, DiscoveryError, KeyError, TypeError, ValueError, OSError) as exc:
             base.update(status="analysis_failed", errors=[str(exc) if isinstance(exc, (ProcessingError, DiscoveryError)) else "Invalid extraction/analysis structure."])

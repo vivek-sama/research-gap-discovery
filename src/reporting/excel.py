@@ -50,8 +50,8 @@ def worksheet(rows):
 
 def export_workbook(run, path):
     sheets = {
-        "Papers": [["Paper ID", "Title", "Authors", "Year", "DOI", "Source URLs", "Publication status", "Coverage"]],
-        "Individual gaps": [["Paper ID", "Gap ID", "Question", "Kind", "Reason unresolved", "Validation", "Evidence"]],
+        "Papers": [["Paper ID", "Title", "Authors", "Year", "DOI", "Source URLs", "Publication status", "Coverage", "Analysis status", "Original AI analysis status", "Researcher approval provenance"]],
+        "Individual gaps": [["Paper ID", "Gap ID", "Question", "Kind", "Reason unresolved", "Validation", "Evidence", "Source analysis status", "Researcher review revision"]],
         "Candidates": [["Candidate ID", "Question", "Relationship", "Origin", "Source papers", "Rationale", "Uncertainty", "Method suggestions"]],
         "Verification": [["Candidate ID", "Status", "Reason", "Search coverage", "Answering studies", "Errors"]],
         "Rankings": [["Candidate ID", "Criterion", "Score 1-5", "Reason", "Review status", "Priority eligible"]],
@@ -62,10 +62,10 @@ def export_workbook(run, path):
                          ["Topic", run["topic"]], ["Created", run["created_at"]], ["Metrics", run["metrics"]],
                          ["Methods", run["method_versions"]], ["Warnings", run["warnings"]]]}
     for p in run["papers"]:
-        sheets["Papers"].append([p["paper_id"], p["title"], p.get("authors", []), p.get("year"), p.get("doi"), p.get("source_urls", []), p.get("publication_status", []), p.get("analysis_scope")])
+        sheets["Papers"].append([p["paper_id"], p["title"], p.get("authors", []), p.get("year"), p.get("doi"), p.get("source_urls", []), p.get("publication_status", []), p.get("analysis_scope"), p.get("analysis_status"), p.get("original_ai_analysis_status"), p.get("researcher_review")])
     for a in run["analyses"]:
         for gap in a.get("gaps", []):
-            sheets["Individual gaps"].append([a["paper_id"], gap["gap_id"], gap["question"], gap["kind"], gap["reason_unanswered"], gap["validation_status"], gap["evidence"]])
+            sheets["Individual gaps"].append([a["paper_id"], gap["gap_id"], gap["question"], gap["kind"], gap["reason_unanswered"], gap["validation_status"], gap["evidence"], a["status"], gap.get("review_revision_id")])
     for c in run["synthesis"]["candidates"]:
         sheets["Candidates"].append([c["candidate_id"], c["question"], c["relationship"], c["origin"], c["source_paper_ids"], c["rationale"], c["uncertainty"], c["methodology_suggestions"]])
     for ident, v in run["verification"].items():
@@ -82,6 +82,17 @@ def export_workbook(run, path):
             sheets["Review history"].append([review["candidate_id"], review["decision"], review["comment"], review["created_at"]])
     for e in run["synthesis"]["catalog"]["evidence"].values():
         sheets["Evidence"].append([e["evidence_id"], e["paper_id"], e["page_number"], e["quote"], e["validation_status"], e["source_content_hash"]])
+    if run.get("segment_reviews"):
+        sheets["Provisional segment claims"] = [["Paper ID", "Claim ID", "Role", "Original wording", "Attribution", "Segments", "Evidence and location checks", "Review status"]]
+        sheets["Segment provenance"] = [["Paper ID", "Segment", "Checkpoint key", "Checkpoint version", "Requested model", "Provider reported models", "Original response"]]
+        for bundle in run["segment_reviews"]:
+            for claim in bundle["claims"]:
+                sheets["Provisional segment claims"].append([bundle["paper_id"], claim["claim_id"], claim["role"], claim["original"].get("question", claim["original"].get("text")), claim["original"].get("kind"), claim["source_segments"], claim["validated"]["evidence"], "provisional; not approved"])
+            for segment in bundle.get("original_segments", []):
+                sheets["Segment provenance"].append([bundle["paper_id"], segment["segment_number"], segment["checkpoint_key"], segment["checkpoint_version"], segment["requested_model"], segment["provider_reported_models"], segment["original_response"]])
+        sheets["Segment review decisions"] = [["Paper ID", "Revision ID", "Reviewer", "Finalized", "Timestamp", "Original request and edits"]]
+        for revision in run.get("segment_review_revisions", []):
+            sheets["Segment review decisions"].append([revision["paper_id"], revision["revision_id"], revision["reviewer"], revision["approved"], revision["created_at"], revision["original_request"]])
     types = Element("Types", xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
     SubElement(types, "Default", Extension="rels", ContentType="application/vnd.openxmlformats-package.relationships+xml")
     SubElement(types, "Default", Extension="xml", ContentType="application/xml")

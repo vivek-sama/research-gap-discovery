@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 STATUS = {"already_addressed": "Already addressed", "partially_addressed": "Partially addressed",
           "supported_within_searched_literature": "Supported within searched literature", "uncertain": "Uncertain"}
 SCOPE = {"full_pdf_text": "Full PDF text analyzed; interpretation needs review", "partial_pdf_text": "Partial PDF text analyzed",
+         "researcher_reviewed_segments": "Researcher-reviewed saved segments; separate approval provenance",
          "abstract_only": "Abstract-only discovery; provisional", "metadata_only": "Metadata only"}
 
 
@@ -43,11 +44,22 @@ def evidence_html(passages, papers):
     return "".join(result)
 
 
+def analysis_coverage(paper):
+    value = h(SCOPE.get(paper.get("analysis_scope", "metadata_only"), "Metadata only"))
+    if paper.get("analysis_status"):
+        value += f'<br><small>Analysis status: {h(paper["analysis_status"])}. Original AI analysis: {h(paper.get("original_ai_analysis_status", "not recorded"))}.</small>'
+    review = paper.get("researcher_review") or {}
+    if review:
+        value += f'<br><small>Reviewer: {h(review.get("reviewer"))}. Approved: {h(review.get("approved_at"))}. Revision: {h(review.get("revision_id"))}.</small>'
+    return value
+
+
 def render_report(run, path):
     papers = {p["paper_id"]: p for p in run["papers"]}
     candidates = {c["candidate_id"]: c for c in run["synthesis"]["candidates"]}
     priority = [r for r in run["rankings"] if r["priority_eligible"]][:5]
     count_labels = {"papers_discovered": "Paper records discovered", "unique_papers": "Unique paper records represented",
+                    "researcher_reviewed_papers": "Researcher-reviewed segment analyses (separate provenance)",
                     "full_text_analyzed": "Full-PDF-text analyses", "partial_text_analyzed": "Partial-text analyses",
                     "abstract_only": "Abstract-only discovery records", "metadata_only": "Metadata-only records",
                     "candidate_gaps": "Candidate questions", "verification_searches_completed": "Verification search operations completed",
@@ -80,7 +92,7 @@ def render_report(run, path):
     if not cards:
         cards = ['<p>No adequately supported, eligible priority questions are available. Missing evidence is not replaced with invented questions.</p>']
     findings = "".join(f'<tr><td>{h(c["question"])}</td><td>{h(c["relationship"])}</td><td>{h(c["rationale"])}</td><td>{h(len(c["source_paper_ids"]))}</td><td>{h(c["comparability"])}; {h(c["uncertainty"])}</td></tr>' for c in candidates.values())
-    literature = "".join(f'<tr><td>{h(p["title"])}</td><td>{h(", ".join(p.get("authors", [])) or "Not recorded")}</td><td>{h(p.get("year"))}</td><td>{paper_links(p)}</td><td>{h(", ".join(p.get("publication_status", ["unknown"])))}</td><td>{h(SCOPE.get(p.get("analysis_scope", "metadata_only"), "Metadata only"))}<br><small>Extraction: {h(p.get("extraction_status", "not recorded"))}. Layout-review pages: {h(p.get("extraction_quality", {}).get("layout_review_pages", []))}</small></td></tr>' for p in papers.values())
+    literature = "".join(f'<tr><td>{h(p["title"])}</td><td>{h(", ".join(p.get("authors", [])) or "Not recorded")}</td><td>{h(p.get("year"))}</td><td>{paper_links(p)}</td><td>{h(", ".join(p.get("publication_status", ["unknown"])))}</td><td>{analysis_coverage(p)}<br><small>Extraction: {h(p.get("extraction_status", "not recorded"))}. Layout-review pages: {h(p.get("extraction_quality", {}).get("layout_review_pages", []))}</small></td></tr>' for p in papers.values())
     coverage = []
     for ident, v in run["verification"].items():
         operations = "".join(f'<li>{h(o["timestamp"])} · {h(o["provider"])} · {h(o["kind"])} · {h(o["query"])} · {h(o["status"])} · {h(o.get("error", o.get("results", 0)))}</li>' for o in v["coverage"]["operations"])
