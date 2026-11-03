@@ -236,6 +236,16 @@ data/*
 reports/*
 !reports/.gitkeep
 
+# Local dashboard tooling and generated frontend artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+frontend/.vite/
+# The generic Python lib/ rule above must not hide frontend source helpers.
+!frontend/src/lib/
+!frontend/src/lib/**
+
 # Local databases and exports
 *.db
 *.sqlite

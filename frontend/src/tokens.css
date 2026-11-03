@@ -1,0 +1,10 @@
+:root {
+  color-scheme: light;
+  --ink: #52647e;
+  --heading: #253b59;
+  --muted: #64758d;
+  --blue: #3569bd;
+  --canvas: #f5f7fb;
+  --border: #e3e8f1;
+  --shadow: 0 2px 5px #24487303;
+}

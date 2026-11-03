@@ -2,6 +2,35 @@
 
 **Status:** Discovery, individual-paper analysis, cross-paper synthesis, bounded counterevidence verification, separate research-opportunity scoring, human review, and local HTML/Excel exports are implemented. Real research accuracy still requires the original benchmark papers and independent human annotations.
 
+## Start the local research dashboard
+
+The React dashboard reads the saved research records and saves reviews directly
+to the existing local database. Ordinary review work requires no JSON files or
+terminal commands. No external research API requests are made by the dashboard.
+
+One-time frontend setup from the repository root (Node.js 24 tested):
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+```
+
+Then launch with one command:
+
+```powershell
+.\start-dashboard.cmd
+```
+
+Your browser opens **http://127.0.0.1:8765**. The launcher uses the existing
+virtual environment at `%LOCALAPPDATA%\venvs\research-gap-discovery`, outside
+OneDrive. It defaults to the real `data/technical-evaluation` store. Click
+**Review 5 questions** to begin, then **Save Draft** to keep progress. **Finalize
+Review** is a separate, explicit approval action.
+
+The [dashboard guide](docs/research-dashboard.md) covers setup, review, evidence,
+reports and troubleshooting. For frontend development, use the same launcher
+with `--dev`; it manages both the API and Vite so you start only one command.
+
 A Python research tool supporting an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
 
 ## Initial research scope
@@ -39,6 +68,8 @@ A Python research tool supporting an academic paper on **artificial intelligence
 - **src/verification/** — counterevidence searches, answering-study assessment and coverage-qualified classification.
 - **src/reporting/** — one consolidated local HTML report and optional single Excel workbook.
 - **src/research/** — orchestration, four separate scores, human review and reproducible run commands.
+- **frontend/** — React + Vite + TypeScript dashboard; all frontend code stays here.
+- **src/api/** — loopback-only Python API adapting the existing research engine.
 - **tests/** — offline automated tests and synthetic PDF fixtures.
 - **data/** — local-only PDFs, caches, and database files (ignored by Git).
 - **reports/** — local generated HTML and Excel outputs (ignored by Git).
