@@ -7,6 +7,7 @@ import re
 from discovery.models import DiscoveryError
 from .evidence import validate_claim, validate_gap
 from .schema import ANALYSIS_SCHEMA, validate_response
+from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
 from processing.records import ProcessingError, digest, now, paper_id, stable_id
 
 
@@ -64,14 +65,14 @@ class PaperAnalyzer:
             raise ProcessingError("Analysis segments must be between 1,000 and 96,000 characters.")
         self.segment_chars = segment_chars
 
-    def _generate(self, payload):
+    def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192):
         response = self.transport.request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
             headers={"x-goog-api-key": self.api_key}, body={
-                "systemInstruction": {"parts": [{"text": INSTRUCTIONS + "\nPrompt version: " + PROMPT_VERSION}]},
-                "contents": [{"parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8192,
-                                     "responseMimeType": "application/json", "responseSchema": ANALYSIS_SCHEMA}})
+                "systemInstruction": {"parts": [{"text": instruction + "\nPrompt version: " + PROMPT_VERSION}]},
+                "contents": [{"parts": [{"text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
+                                     "responseMimeType": "application/json", "responseSchema": schema}})
         try:
             candidate = response["candidates"][0]
             if candidate.get("finishReason") != "STOP":
@@ -82,7 +83,31 @@ class PaperAnalyzer:
             value = json.loads(raw)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise ProcessingError("Gemini returned blocked, malformed, truncated or incomplete analysis JSON.") from None
-        return validate_response(value)
+        return value
+
+    def _generate(self, payload):
+        return validate_response(self._request_json(payload))
+
+    def _consolidate(self, paper, responses, ident, segment_version, content_key):
+        catalog = make_catalog(responses)
+        payload = {"paper_title": paper.title, "catalog": catalog}
+        if payload_bytes(payload) > 180000:
+            raise ProcessingError("Consolidation catalog exceeds its bound; checkpoints preserved without truncation.")
+        version = segment_version + ":" + CONSOLIDATION_VERSION
+        cache_key = stable_id(content_key, catalog)
+        if cached := self.store.get("analysis_consolidation", ident, version, cache_key):
+            validate_response(cached["response"])
+            return cached["response"], {**cached["audit"], "cache_hit": True}
+        raw = self._request_json(payload, schema=SELECTION_SCHEMA,
+            instruction=CONSOLIDATION_INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION, max_tokens=CONSOLIDATION_OUTPUT_TOKENS)
+        response, selection_audit = materialize_selection(raw, catalog)
+        audit = {"method": "Gemini semantic selection of existing segment claims; researcher review required",
+                 "version": CONSOLIDATION_VERSION, "source_segments": len(responses),
+                 "catalog_claims": len(catalog["claims"]), "unique_evidence": len(catalog["evidence"]),
+                 "input_payload_bytes": payload_bytes(payload), "schema_bytes": payload_bytes(SELECTION_SCHEMA),
+                 "output_token_limit": CONSOLIDATION_OUTPUT_TOKENS, "cache_hit": False, **selection_audit}
+        self.store.put("analysis_consolidation", ident, version, cache_key, {"response": response, "audit": audit})
+        return response, audit
 
     def analyze(self, paper, extraction, *, approved=False, free_tier_confirmed=False,
                 submission_authorized=False, allow_partial=False):
@@ -104,10 +129,12 @@ class PaperAnalyzer:
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
             version = ":".join([PROMPT_VERSION, self.model, extraction["extraction_version"]])
+            analysis_version = version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version
             # Cache actual model inputs, not changing discovery ranks/search provenance.
             source_text = [{"page_number": page["page_number"], "text": page["text"]} for page in pages]
             content_key = stable_id(checksum, source_text, paper.title, extraction["analysis_scope"], self.segment_chars, MAX_SEGMENTS)
-            if cached := self.store.get("analysis", ident, version, content_key):
+            cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
+            if cached:
                 return {**cached, "cache_hit": True}
             if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
                 raise ProcessingError("Paid API usage is disabled; no analysis requests were made.")
@@ -120,7 +147,7 @@ class PaperAnalyzer:
                 chunk_key = stable_id(content_key, index, chunk)
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
-                    value = checkpoint["response"]
+                    value = validate_response(checkpoint["response"])
                 else:
                     value = self._generate({"paper_title": paper.title, "scope": extraction["analysis_scope"],
                                             "segment": index + 1, "segments": len(chunks), "source_fragments": chunk})
@@ -129,12 +156,9 @@ class PaperAnalyzer:
                 raw_segments.append(value)
             if len(raw_segments) == 1:
                 final = raw_segments[0]
+                consolidation = {"method": "single segment; no consolidation request", "cache_hit": True}
             else:
-                candidates = json.dumps(raw_segments, ensure_ascii=False)
-                if len(candidates) > 180000:
-                    raise ProcessingError("Segment results exceed consolidation bound; checkpoints preserved, no silent truncation.")
-                final = self._generate({"task": "Consolidate ONLY this single paper's segment results; select at most three distinct important gaps. Preserve exact quotes and original page numbers. Do not infer literature novelty.",
-                                        "paper_title": paper.title, "segment_results": raw_segments})
+                final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key)
             validate_response(final)
             validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
             for key in ("main_findings", "limitations", "future_research"):
@@ -143,14 +167,14 @@ class PaperAnalyzer:
             warnings = list(extraction.get("warnings", []))
             warnings.append("Quote matching verifies text location only. Findings, explicit attribution, inferred questions and importance require human review.")
             base.update(**validated, status="analyzed", content_hash=checksum,
-                        analysis_id="analysis-" + stable_id(ident, version, content_key),
+                        analysis_id="analysis-" + stable_id(ident, analysis_version, content_key), consolidation=consolidation,
                         extraction_version=extraction["extraction_version"], segments=len(chunks),
                         full_text_available=status == "extracted", analysis_scope=extraction["analysis_scope"],
                         warnings=warnings, validation_status="human_review_required")
             base["explicit_unanswered_questions"] = [g for g in base["gaps"] if g["kind"] == "explicit"]
             base["inferred_potential_questions"] = [g for g in base["gaps"] if g["kind"] == "inferred"]
             base["extraction_quality"] = extraction.get("quality", {})
-            return self.store.put("analysis", ident, version, content_key, base)
+            return self.store.put("analysis", ident, analysis_version, content_key, base)
         except (ProcessingError, DiscoveryError, KeyError, TypeError, ValueError, OSError) as exc:
             base.update(status="analysis_failed", errors=[str(exc) if isinstance(exc, (ProcessingError, DiscoveryError)) else "Invalid extraction/analysis structure."])
             return self.store.event("analysis", ident, base)

@@ -108,3 +108,108 @@ The implementation is ready for review and an authorized continuation when the
 provider is available. The four original PDFs and independent human annotations
 are still required before reporting research-gap precision/recall or expanding
 the study to 20–50 papers.
+
+## Consolidation reliability follow-up — November 3, 2026
+
+This follow-up preserves the preceding evaluation and its original files. It
+does not replace the four-paper benchmark or introduce new research features.
+
+### Observed request and checkpoint state
+
+The four saved checkpoints belong to the fraud/risk-assessment paper
+(`10.32628/cseit2410787`). They use the original `individual-paper-v2`, configured
+`gemini-3.5-flash`, and the cached physical-page extraction. The old consolidation
+request was **18,647 bytes**, with a **1,847-byte output schema**, an **8,192-token
+output ceiling**, 28 claim records, and 30 quotation occurrences. Four quoted
+page/text pairs were repeated; there were 26 unique pairs. Five claim records
+were missing-section placeholders rather than substantive paper findings.
+
+This is a modest request size, not evidence of a payload-limit defect. The four
+successful source responses finished normally. Their cached usage metadata
+records 807–3,027 reasoning tokens in addition to visible output, which is
+relevant when choosing an output ceiling but does not explain HTTP 503.
+
+Google documents 503 as temporary service overload/unavailability:
+[official API error reference](https://ai.google.dev/gemini-api/docs/generate-content/api-errors).
+The actual provider-side root cause for this batch has **not** been established.
+
+### Implemented changes
+
+- Consolidation now asks Gemini to select source claim IDs rather than regenerate
+  every claim, quotation and page reference in a second full analysis object.
+- Exact duplicate claims/passages are cataloged once with their segment
+  provenance. All 26 unique page/quotation pairs remain. The five unestablished
+  placeholders become coverage metadata; the original checkpoints stay unchanged.
+- Materialization restores original wording, quotations, physical pages and
+  explicit/inferred labels. Unknown IDs, wrong claim roles, duplicated selections,
+  invented legacy claims and more than three selected questions are rejected.
+- Evidence is still checked against the original extracted pages after selection.
+  Selection is an AI interpretation requiring review, not automatic semantic or
+  literature validation. Failed selection never becomes a mechanical "success."
+- Successful selections receive their own versioned cache, in addition to final
+  analyses. Existing segment keys are unchanged; compatible older completed
+  analyses and exact source-matching legacy outputs remain reusable.
+- The transport supports a one-attempt, stop-on-503 policy for this constrained
+  evaluation. Existing default three-attempt behavior remains for other callers.
+- An approved-attempt ledger reserves each attempt atomically **before** HTTP.
+  Existing counters are never initialized/reset. Cache hits consume no allowance;
+  invalid, locked or exhausted ledgers block network access.
+
+The revised request was **16,617 bytes** (10.9% smaller), with **23 selectable
+claims** and a **512-byte output schema** (72.3% smaller). The single live trial
+used a 2,048-token ceiling. Offline inspection of the saved reasoning-token usage
+then led to a conservative final ceiling of **4,096**, half the previous ceiling,
+to retain reasoning headroom around the short selection response. This final
+token-ceiling adjustment has mocked coverage but was not retried live.
+
+### Live outcome and remaining authorization
+
+The ledger was inspected at **11/18** Gemini attempts before any live work.
+Exactly **one** revised consolidation request was sent. It reused all four
+checkpoints without resending original PDF page/segment text; the request contained
+saved structured claims and brief evidence quotations. The provider again returned HTTP 503.
+Live work stopped immediately: no automatic retry, model switch, second-paper
+analysis, metadata verification or PDF request followed.
+
+Current totals are **12/18 Gemini attempts used, 6 remaining; 5/8 PDF requests
+used; 0/8 metadata attempts used**. The ledger retains its previous counts and
+now records the pre-request reservation. No billing or paid usage was enabled.
+No additional allowance is inferred from a new process or report generation.
+
+Real completed paper analyses remain **0**; accepted real-paper gaps, cross-paper
+findings and live verification results remain **0**. The four checkpoints and
+their earlier 30/30 text-location audit remain intact. No synthetic output or
+mechanical combination was substituted for a completed analysis.
+
+### Research-quality review and outputs
+
+Offline reading of the segment responses confirms that the study describes a
+conceptual framework. Its proposal to test the architecture on transaction data
+is not an empirical demonstration of fraud-detection performance. A segment's
+automation-related question is labeled explicit even though its quotation only
+acknowledges data-quality problems; it needs attribution and semantic review.
+Locatable quotations alone do not resolve those issues.
+Reference-only text must not supply the current paper's conclusions. These are
+qualitative triage observations, not independent human benchmark annotations or
+accuracy measurements. They have not been promoted to accepted research gaps.
+
+The honest follow-up outputs are:
+
+- `reports/technical-evaluation-reliability/research-report.html`
+- `reports/technical-evaluation-reliability/research-workbook.xlsx`
+- Local comparison, first-paper failure, semantic triage and run records under
+  `data/technical-evaluation/reliability/`.
+
+The earlier `reports/technical-evaluation/` and all previous run records remain
+unchanged. The final offline suite passes **171 tests** (the existing 157 plus
+14 new reliability regressions), including real mocked HTTP 503 continuation,
+checkpoint/selection cache reuse, wrong pages, attribution preservation and
+persisted budget exhaustion. No test uses a live API.
+
+The consolidation implementation is more economical and resumes correctly under
+mocks. A successful real consolidation remains **unverified**, because the revised
+live request also received 503. Before the November 16 demonstration, resume only
+when the provider is available, preserve the six-attempt remainder, prioritize one
+completed paper, then review its findings/attributions before attempting further
+papers or counterevidence searches. The original four benchmark PDFs and
+independent human annotations are still needed for measured research accuracy.

@@ -20,7 +20,8 @@ class NoRedirects(HTTPRedirectHandler):
 class Transport:
     HOSTS = {"api.openalex.org", "api.semanticscholar.org", "generativelanguage.googleapis.com"}
 
-    def __init__(self, store, *, live=False, max_requests=60, opener=None, sleep=time.sleep, timeout=30):
+    def __init__(self, store, *, live=False, max_requests=60, opener=None, sleep=time.sleep, timeout=30,
+                 max_attempts=3, before_attempt=None, stop_on_unavailable=False):
         self.store, self.live = store, live
         self.max_requests, self.requests = max_requests, 0
         self.opener = opener or build_opener(NoRedirects()).open
@@ -29,6 +30,11 @@ class Transport:
         self.cache_hits = 0
         self.blocked_hosts = set()
         self.timeout = timeout
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
+            raise ValueError("Allow one to three attempts per request.")
+        self.max_attempts = max_attempts
+        self.before_attempt = before_attempt
+        self.stop_on_unavailable = stop_on_unavailable
 
     def request(self, url, *, params=None, headers=None, body=None):
         parsed = urlsplit(url)
@@ -51,11 +57,13 @@ class Transport:
         request = Request(request_url, data=data, headers={
             "User-Agent": "research-gap-discovery/0.1", "Accept": "application/json",
             "Content-Type": "application/json", **(headers or {})}, method=method)
-        for attempt in range(3):
+        for attempt in range(self.max_attempts):
             if self.requests >= self.max_requests:
                 raise DiscoveryError("Per-run request limit reached; partial results will be retained.")
             elapsed = time.monotonic() - self.last_request.get(parsed.hostname, 0)
             self.sleep(max(0, 1.1 - elapsed))
+            if self.before_attempt:
+                self.before_attempt()
             self.requests += 1
             self.last_request[parsed.hostname] = time.monotonic()
             try:
@@ -72,7 +80,10 @@ class Transport:
                 status = exc.code
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 exc.close()
-                if status not in {429, 500, 502, 503, 504} or attempt == 2:
+                if status == 503 and self.stop_on_unavailable:
+                    self.blocked_hosts.add(parsed.hostname)
+                    raise DiscoveryError(f"{parsed.hostname}: HTTP 503; provider unavailable. Live work stopped to preserve the approved allowance.") from None
+                if status not in {429, 500, 502, 503, 504} or attempt == self.max_attempts - 1:
                     if status in {401, 403, 429}:
                         self.blocked_hosts.add(parsed.hostname)
                     raise DiscoveryError(f"{parsed.hostname}: HTTP {status}; check access/quota or retry later.") from None
@@ -90,8 +101,8 @@ class Transport:
                     raise DiscoveryError(f"{parsed.hostname}: rate limited; retry after the provider cooldown.") from None
                 self.sleep(delay)
             except (URLError, TimeoutError, socket.timeout, OSError):
-                if attempt == 2:
-                    raise DiscoveryError(f"{parsed.hostname}: network request failed after three attempts.") from None
+                if attempt == self.max_attempts - 1:
+                    raise DiscoveryError(f"{parsed.hostname}: network request failed after {self.max_attempts} attempts.") from None
                 self.sleep(2 ** (attempt + 1))
             except (ValueError, UnicodeError):
                 raise DiscoveryError(f"{parsed.hostname}: malformed JSON response.") from None
