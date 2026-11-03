@@ -1,0 +1,97 @@
+"""Small, gated JSON transport with persistent cache and bounded retries."""
+
+from email.utils import parsedate_to_datetime
+import hashlib
+import json
+import socket
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .models import DiscoveryError
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # Never forward credentials or follow metadata links.
+
+
+class Transport:
+    HOSTS = {"api.openalex.org", "api.semanticscholar.org", "generativelanguage.googleapis.com"}
+
+    def __init__(self, store, *, live=False, max_requests=60, opener=None, sleep=time.sleep):
+        self.store, self.live = store, live
+        self.max_requests, self.requests = max_requests, 0
+        self.opener = opener or build_opener(NoRedirects()).open
+        self.sleep = sleep
+        self.last_request = {}
+        self.cache_hits = 0
+        self.blocked_hosts = set()
+
+    def request(self, url, *, params=None, headers=None, body=None):
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname not in self.HOSTS or parsed.query or parsed.username:
+            raise DiscoveryError("Only documented provider HTTPS endpoints are allowed.")
+        method = "POST" if body is not None else "GET"
+        # Credentials go in headers, never cache keys, logs or exports.
+        signature = json.dumps([method, url, params or {}, body], sort_keys=True)
+        key = hashlib.sha256(signature.encode()).hexdigest()
+        cached = self.store.cached(key)
+        if cached is not None:
+            self.cache_hits += 1
+            return cached
+        if not self.live:
+            raise DiscoveryError("Live API calls are disabled. Explicit approval is required.")
+        if parsed.hostname in self.blocked_hosts:
+            raise DiscoveryError(f"{parsed.hostname}: further requests stopped after an access/quota failure in this run.")
+        request_url = url + ("?" + urlencode(params) if params else "")
+        data = json.dumps(body).encode() if body is not None else None
+        request = Request(request_url, data=data, headers={
+            "User-Agent": "research-gap-discovery/0.1", "Accept": "application/json",
+            "Content-Type": "application/json", **(headers or {})}, method=method)
+        for attempt in range(3):
+            if self.requests >= self.max_requests:
+                raise DiscoveryError("Per-run request limit reached; partial results will be retained.")
+            elapsed = time.monotonic() - self.last_request.get(parsed.hostname, 0)
+            self.sleep(max(0, 1.1 - elapsed))
+            self.requests += 1
+            self.last_request[parsed.hostname] = time.monotonic()
+            try:
+                with self.opener(request, timeout=30) as response:
+                    raw = response.read(10_000_001)
+                if len(raw) > 10_000_000:
+                    raise DiscoveryError("Provider response exceeded the metadata size limit.")
+                payload = json.loads(raw)
+                if not isinstance(payload, dict) or "error" in payload:
+                    raise DiscoveryError("Provider returned an invalid or error JSON object.")
+                self.store.cache(key, payload)
+                return payload
+            except HTTPError as exc:
+                status = exc.code
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                exc.close()
+                if status not in {429, 500, 502, 503, 504} or attempt == 2:
+                    if status in {401, 403, 429}:
+                        self.blocked_hosts.add(parsed.hostname)
+                    raise DiscoveryError(f"{parsed.hostname}: HTTP {status}; check access/quota or retry later.") from None
+                delay = 2 ** (attempt + 1)
+                if retry_after:
+                    try:
+                        delay = max(delay, float(retry_after))
+                    except ValueError:
+                        try:
+                            delay = max(delay, parsedate_to_datetime(retry_after).timestamp() - time.time())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                if delay > 60:
+                    self.blocked_hosts.add(parsed.hostname)
+                    raise DiscoveryError(f"{parsed.hostname}: rate limited; retry after the provider cooldown.") from None
+                self.sleep(delay)
+            except (URLError, TimeoutError, socket.timeout, OSError):
+                if attempt == 2:
+                    raise DiscoveryError(f"{parsed.hostname}: network request failed after three attempts.") from None
+                self.sleep(2 ** (attempt + 1))
+            except (ValueError, UnicodeError):
+                raise DiscoveryError(f"{parsed.hostname}: malformed JSON response.") from None
+        raise DiscoveryError("Request failed.")
