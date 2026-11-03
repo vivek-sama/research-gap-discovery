@@ -1,0 +1,106 @@
+"""One small OOXML workbook using stdlib; all text is literal, never a formula."""
+
+import json
+from pathlib import Path
+import re
+from xml.etree.ElementTree import Element, SubElement, tostring
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def column(number):
+    result = ""
+    while number:
+        number, digit = divmod(number - 1, 26)
+        result = chr(65 + digit) + result
+    return result
+
+
+def literal(value):
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, ensure_ascii=False)
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value if value is not None else ""))
+    return cleaned if len(cleaned) <= 32767 else cleaned[:32700] + " [CELL LIMIT: see canonical run JSON for complete content]"
+
+
+def worksheet(rows):
+    root = Element("worksheet", xmlns=NS)
+    views = SubElement(root, "sheetViews")
+    view = SubElement(views, "sheetView", workbookViewId="0")
+    SubElement(view, "pane", ySplit="1", topLeftCell="A2", activePane="bottomLeft", state="frozen")
+    data = SubElement(root, "sheetData")
+    for number, values in enumerate(rows, 1):
+        row = SubElement(data, "row", r=str(number))
+        for index, value in enumerate(values, 1):
+            cell = SubElement(row, "c", r=f"{column(index)}{number}")
+            if type(value) in {int, float}:
+                SubElement(cell, "v").text = str(value)
+            else:
+                cell.set("t", "inlineStr")
+                text = SubElement(SubElement(cell, "is"), "t")
+                text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                text.text = literal(value)
+    if rows:
+        SubElement(root, "autoFilter", ref=f"A1:{column(len(rows[0]))}{len(rows)}")
+    return tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def export_workbook(run, path):
+    sheets = {
+        "Papers": [["Paper ID", "Title", "Authors", "Year", "DOI", "Source URLs", "Publication status", "Coverage"]],
+        "Individual gaps": [["Paper ID", "Gap ID", "Question", "Kind", "Reason unresolved", "Validation", "Evidence"]],
+        "Candidates": [["Candidate ID", "Question", "Relationship", "Origin", "Source papers", "Rationale", "Uncertainty", "Method suggestions"]],
+        "Verification": [["Candidate ID", "Status", "Reason", "Search coverage", "Answering studies", "Errors"]],
+        "Rankings": [["Candidate ID", "Criterion", "Score 1-5", "Reason", "Review status", "Priority eligible"]],
+        "Evidence": [["Evidence ID", "Paper ID", "Page", "Quote", "Validation", "Content hash"]],
+        "Review history": [["Candidate ID", "Decision", "Comment", "Timestamp"]],
+        "Search audit": [["Candidate ID", "Query", "Provider", "Kind", "Timestamp", "Status", "Results", "Error"]],
+        "Run metadata": [["Field", "Value"], ["Synthetic demonstration", run["synthetic"]], ["Run ID", run["run_id"]],
+                         ["Topic", run["topic"]], ["Created", run["created_at"]], ["Metrics", run["metrics"]],
+                         ["Methods", run["method_versions"]], ["Warnings", run["warnings"]]]}
+    for p in run["papers"]:
+        sheets["Papers"].append([p["paper_id"], p["title"], p.get("authors", []), p.get("year"), p.get("doi"), p.get("source_urls", []), p.get("publication_status", []), p.get("analysis_scope")])
+    for a in run["analyses"]:
+        for gap in a.get("gaps", []):
+            sheets["Individual gaps"].append([a["paper_id"], gap["gap_id"], gap["question"], gap["kind"], gap["reason_unanswered"], gap["validation_status"], gap["evidence"]])
+    for c in run["synthesis"]["candidates"]:
+        sheets["Candidates"].append([c["candidate_id"], c["question"], c["relationship"], c["origin"], c["source_paper_ids"], c["rationale"], c["uncertainty"], c["methodology_suggestions"]])
+    for ident, v in run["verification"].items():
+        sheets["Verification"].append([ident, v["status"], v["reason"], v["coverage"], v["assessments"], v.get("errors", [])])
+        for event in v["coverage"]["operations"]:
+            sheets["Search audit"].append([ident, event["query"], event["provider"], event["kind"], event["timestamp"], event["status"], event.get("results"), event.get("error")])
+        for assessment in v["assessments"]:
+            for passage in assessment["evidence"]:
+                sheets["Evidence"].append(["verification-" + ident, passage["paper_id"], passage["page_number"], passage["quote"], passage["validation_status"], "See verification source record"])
+    for ranking in run["rankings"]:
+        for name, value in ranking["scores"].items():
+            sheets["Rankings"].append([ranking["candidate_id"], name, value["value"], value["reason"], ranking["human_review_status"], ranking["priority_eligible"]])
+        for review in ranking["review_history"]:
+            sheets["Review history"].append([review["candidate_id"], review["decision"], review["comment"], review["created_at"]])
+    for e in run["synthesis"]["catalog"]["evidence"].values():
+        sheets["Evidence"].append([e["evidence_id"], e["paper_id"], e["page_number"], e["quote"], e["validation_status"], e["source_content_hash"]])
+    types = Element("Types", xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
+    SubElement(types, "Default", Extension="rels", ContentType="application/vnd.openxmlformats-package.relationships+xml")
+    SubElement(types, "Default", Extension="xml", ContentType="application/xml")
+    SubElement(types, "Override", PartName="/xl/workbook.xml", ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+    workbook = Element("workbook", {"xmlns": NS, "xmlns:r": REL})
+    listing = SubElement(workbook, "sheets")
+    relationships = Element("Relationships", xmlns="http://schemas.openxmlformats.org/package/2006/relationships")
+    package = Element("Relationships", xmlns="http://schemas.openxmlformats.org/package/2006/relationships")
+    SubElement(package, "Relationship", Id="rId1", Type=REL + "/officeDocument", Target="xl/workbook.xml")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".xlsx.tmp")
+    with ZipFile(temporary, "w", ZIP_DEFLATED) as archive:
+        for index, (name, rows) in enumerate(sheets.items(), 1):
+            archive.writestr(f"xl/worksheets/sheet{index}.xml", worksheet(rows))
+            SubElement(listing, "sheet", name=name, sheetId=str(index), **{"r:id": f"rId{index}"})
+            SubElement(relationships, "Relationship", Id=f"rId{index}", Type=REL + "/worksheet", Target=f"worksheets/sheet{index}.xml")
+            SubElement(types, "Override", PartName=f"/xl/worksheets/sheet{index}.xml", ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+        for name, element in (("[Content_Types].xml", types), ("_rels/.rels", package), ("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", relationships)):
+            archive.writestr(name, tostring(element, encoding="utf-8", xml_declaration=True))
+    temporary.replace(path)
+    return path

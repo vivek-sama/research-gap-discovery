@@ -83,6 +83,38 @@ class ProcessingStore(Store):
                        (kind, ident, now(), json.dumps(record, ensure_ascii=False)))
         return record
 
+    def list_artifacts(self, kind):
+        """Latest successful version for each stable identifier, without API calls."""
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT paper_id,payload FROM artifacts WHERE kind=? ORDER BY created DESC", (kind,)).fetchall()
+        result = {}
+        for ident, payload in rows:
+            if ident not in result:
+                result[ident] = json.loads(payload)
+        return list(result.values())
+
+    def events(self, kind, ident):
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT payload FROM processing_events WHERE kind=? AND paper_id=? ORDER BY id", (kind, ident)).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def backup(self, destination):
+        """SQLite online backup is consistent; copying a live DB with OneDrive is not."""
+        destination = Path(destination)
+        if destination.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}:
+            raise ProcessingError("Use a .sqlite3, .sqlite or .db backup filename to keep database ignore rules effective.")
+        if destination.resolve() == self.path.resolve() or destination.exists():
+            raise ProcessingError("Choose a new backup filename; existing files are preserved.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(destination)) as target:
+            source.backup(target)
+
+    def update_run(self, record):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            cursor = db.execute("UPDATE runs SET payload=? WHERE id=?", (json.dumps(record, ensure_ascii=False), record["run_id"]))
+            if not cursor.rowcount:
+                raise ProcessingError("Research run does not exist in this store.")
+
     def local_path(self, relative):
         path = (self.data_dir / relative).resolve()
         if not path.is_relative_to(self.data_dir):

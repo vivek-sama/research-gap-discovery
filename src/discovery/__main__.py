@@ -12,6 +12,7 @@ from .pipeline import Options, discover
 from .queries import GeminiQueries, ManualQueries
 from .storage import Store
 from .transport import Transport
+from processing.config import data_directory
 
 
 def main(argv=None):
@@ -57,7 +58,7 @@ def main(argv=None):
             raise ValueError("Per-source limit must be between 1 and 100.")
         options = Options(args.start_year, args.end_year, args.max_papers, args.expansion_seeds)
         root = Path(__file__).resolve().parents[2]
-        data = root / "data"
+        data = data_directory(root)
         output = (data / args.output).resolve()
         if not output.is_relative_to(data.resolve()) or output.suffix.lower() != ".json":
             raise ValueError("Output must be a .json file inside the ignored data directory.")

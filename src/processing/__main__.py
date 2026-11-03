@@ -12,6 +12,7 @@ from discovery.transport import Transport
 from extraction.reader import Extractor
 from .acquisition import Acquirer
 from .records import ProcessingError, ProcessingStore, paper_from_dict, paper_id
+from .config import data_directory
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,7 +58,8 @@ def main(argv=None):
             papers = load_papers(args.input)
             print(json.dumps([{"paper_id": ident, "title": p.title, "year": p.year} for ident, p in papers.items()], indent=2))
             return 0
-        store = ProcessingStore(ROOT / "data/discovery.sqlite3", ROOT / "data")
+        data = data_directory(ROOT)
+        store = ProcessingStore(data / "discovery.sqlite3", data)
         if args.command == "show":
             record = store.get(args.kind, args.paper_id)
             if record is None:

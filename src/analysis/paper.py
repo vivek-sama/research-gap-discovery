@@ -10,7 +10,7 @@ from .schema import ANALYSIS_SCHEMA, validate_response
 from processing.records import ProcessingError, digest, now, paper_id, stable_id
 
 
-PROMPT_VERSION = "individual-paper-v1"
+PROMPT_VERSION = "individual-paper-v2"
 MAX_SEGMENTS = 24
 SEGMENT_CHARS = 12000
 
@@ -50,13 +50,19 @@ causality, performance, generalizability, methodology or scope). Never assert
 absence or novelty across the literature. No literature verification has occurred.
 If a section is missing, state that it is not established from the supplied text.
 Each fragment carries its original page number; do not renumber pages.
+Reference lists and cited titles are bibliographic metadata, not evidence of this
+paper's own findings, limitations or author-stated future research. Do not invent
+empirical validation for a conceptual framework or treat aspirations as results.
 """
 
 
 class PaperAnalyzer:
-    def __init__(self, store, transport, api_key, model):
+    def __init__(self, store, transport, api_key, model, *, segment_chars=SEGMENT_CHARS):
         self.store, self.transport = store, transport
         self.api_key, self.model = api_key, model
+        if not 1000 <= segment_chars <= 96000:
+            raise ProcessingError("Analysis segments must be between 1,000 and 96,000 characters.")
+        self.segment_chars = segment_chars
 
     def _generate(self, payload):
         response = self.transport.request(
@@ -91,7 +97,7 @@ class PaperAnalyzer:
             if status != "extracted" and not (status == "partial" and allow_partial):
                 raise ProcessingError("No complete extracted PDF text; partial text requires explicit opt-in. Abstract-only papers are never represented as full-text analyses.")
             pages = extraction["pages"]
-            chunks = segments(pages)
+            chunks = segments(pages, size=self.segment_chars)
             checksum = extraction["content_hash"]
             if extraction.get("pdf_path"):
                 path = self.store.local_path(extraction["pdf_path"])
@@ -100,7 +106,7 @@ class PaperAnalyzer:
             version = ":".join([PROMPT_VERSION, self.model, extraction["extraction_version"]])
             # Cache actual model inputs, not changing discovery ranks/search provenance.
             source_text = [{"page_number": page["page_number"], "text": page["text"]} for page in pages]
-            content_key = stable_id(checksum, source_text, paper.title, extraction["analysis_scope"], SEGMENT_CHARS, MAX_SEGMENTS)
+            content_key = stable_id(checksum, source_text, paper.title, extraction["analysis_scope"], self.segment_chars, MAX_SEGMENTS)
             if cached := self.store.get("analysis", ident, version, content_key):
                 return {**cached, "cache_hit": True}
             if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:

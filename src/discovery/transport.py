@@ -20,7 +20,7 @@ class NoRedirects(HTTPRedirectHandler):
 class Transport:
     HOSTS = {"api.openalex.org", "api.semanticscholar.org", "generativelanguage.googleapis.com"}
 
-    def __init__(self, store, *, live=False, max_requests=60, opener=None, sleep=time.sleep):
+    def __init__(self, store, *, live=False, max_requests=60, opener=None, sleep=time.sleep, timeout=30):
         self.store, self.live = store, live
         self.max_requests, self.requests = max_requests, 0
         self.opener = opener or build_opener(NoRedirects()).open
@@ -28,6 +28,7 @@ class Transport:
         self.last_request = {}
         self.cache_hits = 0
         self.blocked_hosts = set()
+        self.timeout = timeout
 
     def request(self, url, *, params=None, headers=None, body=None):
         parsed = urlsplit(url)
@@ -58,7 +59,7 @@ class Transport:
             self.requests += 1
             self.last_request[parsed.hostname] = time.monotonic()
             try:
-                with self.opener(request, timeout=30) as response:
+                with self.opener(request, timeout=self.timeout) as response:
                     raw = response.read(10_000_001)
                 if len(raw) > 10_000_000:
                     raise DiscoveryError("Provider response exceeded the metadata size limit.")

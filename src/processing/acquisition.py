@@ -72,15 +72,18 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 class PublicPDFDownloader:
     def __init__(self, *, resolver=socket.getaddrinfo, connection=PinnedHTTPS,
-                 max_bytes=MAX_BYTES, timeout=10, deadline=90, max_redirects=3):
+                 max_bytes=MAX_BYTES, timeout=10, deadline=90, max_redirects=3, max_requests=60):
         self.resolver, self.connection = resolver, connection
         self.max_bytes, self.timeout, self.deadline = max_bytes, timeout, deadline
         self.max_redirects = max_redirects
         self.requests = 0
+        self.max_requests = max_requests
 
     def download(self, url):
         started = time.monotonic()
         for hop in range(self.max_redirects + 1):
+            if self.requests >= self.max_requests:
+                raise DownloadError("download_failed", "PDF request budget exhausted; no further network calls were made.")
             url, host, ip = safe_destination(url, self.resolver)
             connection = self.connection(host, ip, self.timeout)
             try:

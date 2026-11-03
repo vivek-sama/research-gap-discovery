@@ -6,10 +6,34 @@ import re
 from processing.records import ProcessingError, digest, now, paper_id
 
 
-EXTRACTION_VERSION = "page-text-v1"
+EXTRACTION_VERSION = "page-text-v2"
 MAX_PAGES = 250
 MAX_TEXT = 2_000_000
 SECTION = re.compile(r"^(?:\d+(?:\.\d+)*[. ]+)?(abstract|introduction|background|literature review|method(?:s|ology)?|data|results|discussion|limitations|conclusion(?:s)?|future research|references|appendix)\s*[:.]?$", re.I)
+
+
+def audit_page_layout(pages):
+    """Flag observed recurring margins and ambiguous layouts; never delete evidence."""
+    margin_lines = {}
+    for page in pages:
+        lines = [line.strip() for line in page["text"].splitlines() if line.strip()]
+        for line in set(lines[:2] + lines[-2:]):
+            if len(line) >= 15:
+                margin_lines.setdefault(line, set()).add(page["page_number"])
+    repeated = {line: sorted(numbers) for line, numbers in margin_lines.items() if len(numbers) >= max(2, len(pages) // 2)}
+    review_pages = []
+    for page in pages:
+        notes = page["warnings"]
+        if any(page["page_number"] in numbers for numbers in repeated.values()):
+            notes.append("Recurring header/footer retained verbatim; distinguish it from substantive evidence.")
+        lines = page["text"].splitlines()
+        if sum(bool(re.search(r"\S {12,}\S", line)) for line in lines) >= 2:
+            notes.append("Large intra-line gaps may indicate columns, a table or justified layout; inspect reading order.")
+        if re.search(r"\b(?:table|figure)\s+\d|[=\u2211\u2264\u2265]", page["text"], re.I):
+            notes.append("Table, figure or equation content may need visual interpretation; text alone is incomplete evidence.")
+        if notes:
+            review_pages.append(page["page_number"])
+    return {"layout_review_pages": review_pages, "repeated_margin_lines": repeated}
 
 
 def pdf_engine(preference="auto"):
@@ -102,6 +126,7 @@ class Extractor:
             base["quality"] = {"total_pages": len(pages), "empty_pages": empty, "sparse_pages": sparse,
                                "suspect_encoding_pages": suspicious,
                                "characters": sum(len(p["text"]) for p in pages)}
+            base["quality"].update(audit_page_layout(pages))
             if len(empty) == len(pages):
                 base.update(status="scanned_or_no_text", analysis_scope="none")
             elif empty or sparse or suspicious or repaired:

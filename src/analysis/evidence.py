@@ -18,7 +18,9 @@ def validate_evidence(evidence, pages, ident, content_hash):
     result = []
     for item in evidence:
         page, quote = item["page_number"], item["quote"]
-        status = "verified_quote" if page in source and compact(quote) in compact(source[page]) else "invalid_page" if page not in source else "quote_not_found"
+        valid_page = type(page) is int and page in source
+        valid_quote = isinstance(quote, str) and bool(quote.strip()) and len(quote) <= 300
+        status = "verified_quote" if valid_page and valid_quote and compact(quote) in compact(source[page]) else "invalid_page" if not valid_page else "quote_not_found"
         result.append({"evidence_id": "evidence-" + stable_id(ident, content_hash, page, compact(quote)),
                        "page_number": page, "quote": quote, "validation_status": status,
                        "page_numbering": "physical PDF page", "source_content_hash": content_hash})
