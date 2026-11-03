@@ -378,6 +378,25 @@ class DashboardAPITests(unittest.TestCase):
         self.assertEqual(self.call("/api/reports")[1], [])
         self.assertEqual(self.call("/api/reports/report-" + "0" * 32 + "/html")[0], 404)
 
+    def test_report_view_endpoint_and_export_are_read_only_saved_snapshot_presentations(self):
+        report = self.service.generate_report({"excel": True})
+        original = self.service.report_file(report["report_id"], "html").read_bytes()
+        db = self.store.path.read_bytes()
+        status, value, _ = self.call("/api/reports/" + report["report_id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(value["document"]["counts"]["original_question_formulations"], 5)
+        self.assertEqual(value["document"]["counts"]["approved_questions"], 0)
+        status, html, _ = self.call(report["html_url"])
+        self.assertEqual(status, 200)
+        self.assertIn(b"Executive summary", html)
+        self.assertIn(b"Physical PDF page", html)
+        self.assertEqual(self.store.path.read_bytes(), db)
+        self.assertEqual(self.service.report_file(report["report_id"], "html").read_bytes(), original)
+        self.assertEqual(len(self.service.reports()), 1)
+
+    def test_report_view_unknown_id_is_not_a_filesystem_lookup(self):
+        self.assertEqual(self.call("/api/reports/report-" + "0" * 32)[0], 404)
+
     def test_serves_only_built_frontend_assets(self):
         (self.dist / "assets").mkdir()
         (self.dist / "assets/.env").write_text("SYNTHETIC_SECRET=must-not-be-served", encoding="utf-8")

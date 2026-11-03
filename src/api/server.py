@@ -167,8 +167,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, callback(ident))
             if match := re.fullmatch(r"/api/reports/(report-[a-f0-9]{32})/(html|excel)", path):
                 ident, format = match.groups()
+                if format == "html":
+                    raw = service.report_html(ident)
+                    disposition = 'attachment; filename="research-evidence-report.html"' if self.headers.get("Sec-Fetch-Dest") != "document" else 'inline; filename="research-evidence-report.html"'
+                    self._headers(200, "text/html; charset=utf-8", len(raw), extra={"Content-Disposition": disposition}, report=True)
+                    if self.command != "HEAD":
+                        self.wfile.write(raw)
+                    return
                 return self._file(service.report_file(ident, format), "text/html; charset=utf-8" if format == "html" else
                                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", report=format == "html")
+            if match := re.fullmatch(r"/api/reports/(report-[a-f0-9]{32})", path):
+                return self._json(200, service.report_view(match.group(1)))
             if path.startswith("/api/"):
                 raise APIError("That API operation is not available.", 404)
             if path == "/":

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { pathToFileURL } from 'node:url';
 
 test.describe.configure({ mode: 'serial' });
 const questions = (page: Page) => page.locator('[data-testid="interpretation-card"][data-role="gaps"]');
@@ -16,7 +17,8 @@ test('API error state gives a working retry without fabricated counts', async ({
   await expect(page.getByRole('heading', { name: 'A clearer path to your next question.' })).toBeVisible();
 });
 
-test('review flow saves, reloads, edits, rejects, merges and explicitly approves synthetic data only', async ({ page }) => {
+test('review flow saves, reloads, edits, rejects, merges and explicitly approves synthetic data only', async ({ page, context }, testInfo) => {
+  test.setTimeout(90000); // Includes offline export, print checks and regeneration.
   await page.goto('/');
   await expect(page.getByText('Synthetic demonstration — invented fixture papers', { exact: false })).toBeVisible();
   await expect(page.locator('.stat-card').filter({ hasText: 'Papers Discovered' }).locator('strong')).toHaveText('2');
@@ -96,12 +98,47 @@ test('review flow saves, reloads, edits, rejects, merges and explicitly approves
   await page.getByRole('link', { name: 'Reports', exact: true }).click();
   await page.getByRole('button', { name: 'Generate Report', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Your new report is ready.' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Open HTML' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open report', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Download Excel' })).toBeVisible();
-  const popup = page.waitForEvent('popup');
-  await page.getByRole('link', { name: 'Open HTML' }).click();
-  const report = await popup;
-  await expect(report.getByText('SYNTHETIC DEMONSTRATION', { exact: false }).first()).toBeVisible();
+  const before = await (await context.request.get('/api/reports')).json();
+  await page.getByRole('link', { name: 'Open report', exact: true }).click();
+  await expect(page).toHaveURL(/#\/reports\/report-/);
+  await expect(page.locator('.research-document-header')).toContainText('SYNTHETIC DEMONSTRATION');
+  await expect(page.getByRole('heading', { name: 'Executive summary' })).toBeVisible();
+  await expect(page.locator('.report-technical-appendix')).not.toHaveAttribute('open');
+  await expect(page.locator('.report-audit-fields').first()).not.toBeVisible();
+  await expect(page.getByRole('link', { name: 'Export Excel' })).toBeVisible();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Export HTML' }).click();
+  const download = await downloading;
+  const file = testInfo.outputPath('research-evidence-report.html');
+  await download.saveAs(file);
+  const standalone = await context.newPage();
+  const dependencies: string[] = [];
+  await standalone.route(/^https?:/, route => { dependencies.push(route.request().url()); return route.abort(); });
+  await standalone.goto(pathToFileURL(file).href);
+  await expect(standalone.getByRole('heading', { name: 'Executive summary' })).toBeVisible();
+  await expect(standalone.getByText('SYNTHETIC DEMONSTRATION', { exact: false }).first()).toBeVisible();
+  await expect(standalone.locator('.technical-appendix')).not.toHaveAttribute('open');
+  await standalone.emulateMedia({ media: 'print' });
+  await expect(standalone.getByRole('navigation')).not.toBeVisible();
+  expect(dependencies).toEqual([]);
+  await standalone.close();
+  expect((await (await context.request.get('/api/reports')).json()).length).toBe(before.length);
+  const previousReportUrl = page.url();
+  await page.getByRole('button', { name: 'Regenerate report', exact: true }).click();
+  await expect(page).not.toHaveURL(previousReportUrl);
+  await expect(page.getByRole('heading', { name: 'Executive summary' })).toBeVisible();
+  await page.getByRole('link', { name: 'Back to report library' }).click();
+  await expect(page.locator('.report-library-group')).toHaveCount(1);
+  await expect(page.getByText('Latest report', { exact: true })).toBeVisible();
+  await expect(page.locator('.report-version-history')).not.toHaveAttribute('open');
+  await page.locator('.report-version-history > summary').click();
+  await expect(page.getByRole('link', { name: 'Open version' })).toBeVisible();
+  await page.getByRole('link', { name: 'Open version' }).click();
+  await expect(page.getByRole('heading', { name: 'Executive summary' })).toBeVisible();
+  await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'A clearer path to your next question.' })).toBeVisible();
 });
 
 test('mobile navigation remains usable and has no horizontal page overflow', async ({ page }) => {

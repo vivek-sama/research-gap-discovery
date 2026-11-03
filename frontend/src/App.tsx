@@ -8,6 +8,7 @@ import Workspace from './pages/Workspace';
 import Questions from './pages/Questions';
 import Opportunities from './pages/Opportunities';
 import Reports from './pages/Reports';
+import ReportViewer from './pages/ReportViewer';
 import Settings from './pages/Settings';
 
 const navigation: { path: string; label: string; icon: IconName }[] = [
@@ -48,14 +49,16 @@ export default function App() {
   }, []);
   const [path, query = ''] = route.replace(/^#\//, '').split('?');
   const paper = /^papers\/(paper-[a-f0-9]{32})$/.exec(path);
-  const current = paper ? 'library' : path;
-  const label = paper ? 'Paper workspace' : navigation.find(n => n.path === current)?.label || 'Page not found';
+  const report = /^reports\/(report-[a-f0-9]{32})$/.exec(path);
+  const current = paper ? 'library' : report ? 'reports' : path;
+  const label = paper ? 'Paper workspace' : report ? 'Research report' : navigation.find(n => n.path === current)?.label || 'Page not found';
   function reloadData() {
     if (dirtyRef.current && !window.confirm('Refresh saved records and discard unsaved changes in this window?')) return;
     dirtyRef.current = false; setRefresh(v => v + 1);
   }
   let page: ReactNode = null;
   if (paper) page = <Workspace key={paper[1]} paperId={paper[1]} query={query} refresh={refresh} onDirty={onDirty}/>;
+  else if (report) page = <ReportViewer key={report[1]} reportId={report[1]} refresh={refresh}/>;
   else if (current === 'dashboard') page = <Dashboard refresh={refresh}/>;
   else if (current === 'library') page = <Library refresh={refresh}/>;
   else if (current === 'questions') page = <Questions refresh={refresh}/>;

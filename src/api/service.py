@@ -15,8 +15,8 @@ from analysis.schema import validate_response
 from analysis.status import REVIEWED_STATUS, latest_analysis, usable_analysis
 from processing.records import ProcessingError, ProcessingStore, digest, paper_from_dict, paper_id, stable_id
 from research.segment_review import export_review_packet
-from reporting.html import render_report
 from reporting.excel import export_workbook
+from reporting.research_report import report_document, standalone_html
 
 
 class APIError(Exception):
@@ -49,6 +49,7 @@ class ResearchService:
         self.label = label or ("Synthetic demonstration" if synthetic else self.data_dir.name.replace("-", " ").title())
         self.lock = RLock()
         self._report_files = {}
+        self._report_documents = {}
         self.metadata()  # Refuse accidental mixing before opening the application.
 
     @property
@@ -310,7 +311,7 @@ class ResearchService:
     def reports(self):
         known = self.metadata()
         run_lookup = {r["run_id"]: r for r in self._runs()}
-        result, files = [], {}
+        result, files, documents = [], {}, {}
         # Serve named reports only when a saved run establishes their provenance.
         for path in self.reports_dir.glob("**/research-report.html"):
             directory = path.parent
@@ -327,6 +328,8 @@ class ResearchService:
                     continue
                 if run["run_id"] not in run_lookup:
                     continue
+                saved_run = run_lookup[run["run_id"]]
+                document = report_document(saved_run, topic=self.source["topic"])
                 ident = "report-" + stable_id(self.source_id, str(directory.relative_to(self.reports_dir)))
                 available = {"html": path}
                 workbook = directory / "research-workbook.xlsx"
@@ -335,13 +338,30 @@ class ResearchService:
                 if any(not p.resolve().is_relative_to(self.reports_dir) for p in available.values()):
                     continue
                 files[ident] = available
+                document["technical_appendix"]["fields"].append({"label": "Original report directory", "value": str(directory.relative_to(self.reports_dir))})
+                documents[ident] = document
                 result.append({"report_id": ident, "created_at": run["created_at"], "topic": run.get("topic", "Saved research report"),
                                "source": self.source, "paper_count": len(run["papers"]), "has_excel": "excel" in available,
+                               "title": document["title"], "report_kind": document["kind"], "review_status": document["state"],
+                               "approved_questions": document["counts"]["approved_questions"], "question_formulations": document["counts"]["original_question_formulations"],
+                               "history_group": document["history_group"], "content_signature": document["content_signature"],
+                               "viewer_url": f"#/reports/{ident}",
                                "html_url": f"/api/reports/{ident}/html", "excel_url": f"/api/reports/{ident}/excel" if "excel" in available else None})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         self._report_files = files
+        self._report_documents = documents
         return sorted(result, key=lambda r: r["created_at"], reverse=True)
+
+    def report_view(self, ident):
+        reports = self.reports()
+        report = next((r for r in reports if r["report_id"] == ident), None)
+        if not report:
+            raise APIError("That report is not available for the active data source.", 404)
+        return {"report": report, "document": self._report_documents[ident]}
+
+    def report_html(self, ident):
+        return standalone_html(self.report_view(ident)["document"]).encode("utf-8")
 
     def report_file(self, ident, format):
         self.reports()
@@ -367,8 +387,9 @@ class ResearchService:
             run["synthetic"] = self.synthetic
             self.store.update_run(run)
             self.store.export(run, path)
-            if self.synthetic:
-                render_report(run, directory / "research-report.html")
-                if body["excel"]:
-                    export_workbook(run, directory / "research-workbook.xlsx")
+            if self.synthetic and body["excel"]:
+                export_workbook(run, directory / "research-workbook.xlsx")
+            # Only this newly requested export is written. Older HTML files and
+            # their saved run records remain untouched by the presentation layer.
+            (directory / "research-report.html").write_text(standalone_html(report_document(run, topic=self.source["topic"])), encoding="utf-8")
         return next(r for r in self.reports() if self._report_files[r["report_id"]]["html"].parent == directory)

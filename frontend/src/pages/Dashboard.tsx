@@ -1,5 +1,6 @@
 import { Badge, Empty, ErrorState, Icon, Loading, PageHeading, SectionHeading, StatusBadge, type IconName } from '../components/ui';
 import { date } from '../lib/review';
+import { reportKind } from '../lib/reports';
 import { useResource } from '../lib/useResource';
 import type { Dashboard as DashboardData } from '../types';
 
@@ -31,7 +32,7 @@ export default function Dashboard({ refresh }: { refresh: number }) {
     <div className="dashboard-columns"><section className="panel"><SectionHeading eyebrow="Workspace timeline" title="Recent activity"/>
       {data.activity.length ? <ol className="activity-list">{data.activity.map((a, i) => <li key={`${a.created_at}-${i}`}><span className="activity-dot"/><div><strong>{a.action}</strong><Badge>{a.status.replaceAll('_', ' ')}</Badge><a href={`#/papers/${a.paper_id}`}>{a.title}</a><time>{date(a.created_at)}</time></div></li>)}</ol> : <p className="muted">No review activity yet. Save a draft to begin your review history.</p>}
     </section><section className="panel"><SectionHeading eyebrow="Ready to share locally" title="Latest research report"/>
-      {data.latest_report ? <div className="latest-report"><div className="report-illustration"><Icon name="reports" size={40}/></div><Badge tone="blue">Saved research results</Badge><h3>Evidence and review report</h3><p>{data.latest_report.paper_count} source papers · {date(data.latest_report.created_at)}</p><p className="muted">Includes source-backed provisional interpretations and their review status.</p><a className="button secondary" href={data.latest_report.html_url} target="_blank" rel="noreferrer">Open report<Icon name="external" size={16}/></a><a className="text-link" href="#/reports">View all reports</a></div> : <Empty icon="reports" title="Your first report is a click away">Generate a report from saved records, without contacting any research APIs.<a className="text-link" href="#/reports">Go to reports<Icon name="arrow" size={16}/></a></Empty>}
+      {data.latest_report ? <div className="latest-report"><div className="report-illustration"><Icon name="reports" size={40}/></div><Badge tone="blue">{reportKind[data.latest_report.report_kind]}</Badge><h3>{data.latest_report.title}</h3><p>{data.latest_report.paper_count} source papers · {date(data.latest_report.created_at)}</p><p className="muted">Includes source-backed provisional interpretations and their review status.</p><a className="button secondary" href={data.latest_report.viewer_url}>Open report<Icon name="external" size={16}/></a><a className="text-link" href="#/reports">View all reports</a></div> : <Empty icon="reports" title="Your first report is a click away">Generate a report from saved records, without contacting any research APIs.<a className="text-link" href="#/reports">Go to reports<Icon name="arrow" size={16}/></a></Empty>}
     </section></div>
   </>;
 }

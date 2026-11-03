@@ -138,12 +138,40 @@ an empty state when no saved multi-paper opportunities exist. Single-paper
 formulations are not promoted into broader opportunities merely to fill the page.
 Opening it does not start AI synthesis or verification.
 
-On Reports, open existing source-matched HTML reports or choose **Generate
-Report**, optionally including Excel. Generation reuses the segment-review,
-workflow and reporting modules, with no model, metadata or PDF-download client.
-New reports use new directories; earlier files remain intact. Only named report
-files with matching saved-run provenance are served. Legacy HTML files without
-matching source records remain on disk but are intentionally not listed.
+On Reports, choose **Open report** to read a saved snapshot inside the React
+application. The viewer uses the same presentation model as its standalone HTML
+export: factual progress summary, paper coverage, findings, candidate questions,
+source quotations with physical pages, saved opportunities, methodology and
+limitations. Provisional and researcher-approved interpretations are labeled
+separately. With no approved conclusions, it shows **Research review in progress**.
+
+The latest snapshot is highlighted. Related reports are grouped by report type
+and source papers; **Earlier versions** preserves access to every older snapshot.
+Creation times include seconds, source/review counts are visible, and history
+indicates whether research content and review status match the latest version.
+Technical evaluations, substantive research reports and synthetic demonstrations
+have different labels. These presentation labels do not upgrade research status.
+
+Hashes, model/extraction versions, storage paths, detailed diagnostics and
+processing warnings are under a collapsed **Technical Appendix**. Ordinary
+sections contain readable research text rather than raw records. **Open paper
+workspace** links return to the current paper, which may have newer decisions
+than the saved report.
+
+**Export HTML** downloads a self-contained, escaped report with embedded styles,
+working citations and a print layout. It needs no running localhost server or
+external assets. Excel downloads retain their existing behavior. Opening or
+exporting a saved report reads the existing snapshot only; it never creates
+another report or changes database records. Earlier original HTML files remain
+on disk, while app exports present their saved structured data using the current
+design.
+
+Choose **Generate Report** in the library, or **Regenerate report** in the viewer,
+only when you want a new snapshot from current saved results. This explicitly
+requested generation retains the existing segment-review/workflow/export path,
+creates a new directory and run, and makes no external research requests. Newly
+generated on-disk HTML uses the polished design as well. Only named reports with
+matching saved-run provenance are served; unmatched legacy files remain on disk.
 
 ## Local API boundary
 
@@ -160,6 +188,7 @@ matching source records remain on disk but are intentionally not listed.
 | `POST /api/papers/{id}/review/finalize` | Explicit final approval via the research engine |
 | `GET /api/questions`, `/api/opportunities` | Saved formulations and existing multi-paper opportunities |
 | `GET /api/reports`; `POST /api/reports` | List or generate reports from the active saved source |
+| `GET /api/reports/{id}` | Read the saved snapshot as structured presentation data, without generating or changing records |
 | `GET /api/reports/{id}/html`, `/excel` | Open named, source-checked report files |
 
 The server always binds to `127.0.0.1`. Host/origin checks protect against other
@@ -208,10 +237,19 @@ search Library → open a paper → Keep/Edit → Save Draft → reload → insp
 evidence/PDF → inspect History → generate/open a report. Test final approval with
 synthetic data only until you personally intend to approve a real interpretation.
 
-Validated on Windows with Python 3.15.2: **238 Python tests** (all 204 existing
-plus 34 API tests), **17 frontend tests**, production build/type checks, and
+Validated on Windows with Python 3.15.2: **250 Python tests** (all 238 earlier
+tests plus 12 report-presentation tests), **24 frontend tests**, production build/type checks, and
 **3 Chrome browser tests**. Production-like and development startup/cleanup both
 passed. A separate real-data browser check displayed the two PDFs and five
 provisional formulations, highlighted a source quotation and generated a report;
 it saved no real review decisions. In-PDF highlighting and graphical selection
 among competing checkpoint versions remain outside this MVP.
+
+The report-presentation update adds tests for snapshot counts, missing analyses,
+provisional/approved distinctions, frozen historical decisions, quotations,
+grouped history, escaping, collapsed audit details, standalone assets and print
+styles. Browser validation includes reading an in-app report, expanding history,
+opening an older version, returning to Dashboard, downloading HTML, opening that
+file independently of localhost and checking its print layout. Regeneration is
+tested with synthetic data only; real database records and original report files
+remain unchanged during this presentation milestone.

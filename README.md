@@ -31,6 +31,12 @@ The [dashboard guide](docs/research-dashboard.md) covers setup, review, evidence
 reports and troubleshooting. For frontend development, use the same launcher
 with `--dev`; it manages both the API and Vite so you start only one command.
 
+**Reports → Open report** now opens a research-focused viewer inside the
+dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export
+HTML** downloads a self-contained, printable report for sharing. Source hashes,
+model details and processing diagnostics remain available in a collapsed
+**Technical Appendix**.
+
 A Python research tool supporting an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
 
 ## Initial research scope

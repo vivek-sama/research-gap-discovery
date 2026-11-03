@@ -1,0 +1,39 @@
+import { Badge, Icon, safeExternal } from './ui';
+import type { ReportDocument, ReportEntry, ReportEvidence } from '../types';
+
+function Passages({ evidence }: { evidence: ReportEvidence[] }) {
+  return <>{evidence.map((e, i) => <blockquote className="report-quotation" key={i}><p>{e.quote}</p><footer>Physical PDF page {e.page_number ?? 'not recorded'} · {e.location_status}</footer></blockquote>)}</>;
+}
+function Entry({ entry }: { entry: ReportEntry }) {
+  const url = entry.doi ? safeExternal(`https://doi.org/${entry.doi}`) : undefined;
+  return <article className="report-interpretation" data-approval={entry.approved ? 'approved' : 'provisional'}>
+    <div className="badge-row"><Badge tone={entry.approved ? 'green' : 'amber'}>{entry.review_label}</Badge>{entry.attribution && <Badge tone="blue">{entry.attribution}</Badge>}</div>
+    <h3>{entry.text}</h3><p className="report-citation">Source: {url ? <a href={url} target="_blank" rel="noreferrer">{entry.paper_title}</a> : entry.paper_title}{entry.paper_year ? ` (${entry.paper_year})` : ''}</p>
+    {entry.reason && <div className="report-reason"><strong>Why unanswered in this paper</strong><p>{entry.reason}</p></div>}
+    <Passages evidence={entry.evidence}/>{!entry.evidence.length && <p className="muted">No supporting passage is recorded.</p>}
+    {entry.notes && <p className="report-note"><strong>Researcher note:</strong> {entry.notes}</p>}
+    <a className="text-link report-workspace-link" href={`#/papers/${entry.paper_id}?tab=${entry.role === 'gaps' ? 'questions' : 'overview'}`}>Open paper workspace<Icon name="arrow" size={15}/></a>
+  </article>;
+}
+function Audit({ fields, warnings }: { fields: { label: string; value: string }[]; warnings: string[] }) {
+  return <><dl className="report-audit-fields">{fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>{!!warnings.length && <details><summary>Detailed processing notes</summary><ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></details>}</>;
+}
+
+export default function ResearchReport({ document: d }: { document: ReportDocument }) {
+  const counts = d.counts;
+  return <article className="research-document">
+    <header className="research-document-header"><span className="eyebrow">{d.kind === 'synthetic' ? 'SYNTHETIC DEMONSTRATION · invented fixture papers' : 'Academic research working report'}</span><h1>{d.title}</h1><p className="research-document-topic">{d.topic}</p><p className="report-date">Generated: {d.date_label}</p><div className="badge-row"><Badge tone={counts.approved_questions || counts.approved_findings ? 'green' : 'amber'}>{d.state}</Badge><Badge>Literature-wide novelty not established</Badge></div></header>
+    <div className="report-integrity-notice"><Icon name="shield" size={19}/><p>{d.notice}</p></div>
+    <nav className="report-section-nav" aria-label="Report sections">{[['summary', 'Summary'], ['coverage', 'Paper coverage'], ['findings', 'Findings'], ['questions', 'Questions'], ['opportunities', 'Opportunities']].map(([id, label]) => <button key={id} onClick={() => window.document.getElementById(`report-${id}`)?.scrollIntoView({ block: 'start' })}>{label}</button>)}</nav>
+    <section id="report-summary" className="report-section"><h2>Executive summary</h2><div className="report-metrics">{[[counts.papers, 'Source papers'], [counts.completed_ai_papers, 'Completed AI analyses'], [counts.original_question_formulations, 'Source question formulations'], [counts.approved_questions, 'Approved questions']].map(([value, label]) => <div key={label}><strong>{value}</strong><span>{label}</span></div>)}</div><div className="report-summary-text">{d.summary.map((text, i) => <p key={i}>{text}</p>)}</div></section>
+    <section id="report-coverage" className="report-section"><h2>Paper coverage</h2><div className="report-coverage-grid">{d.papers.map(p => <article key={p.paper_id} className="report-paper-card"><Badge tone={p.approved ? 'green' : 'blue'}>{p.status}</Badge><h3>{p.title}</h3><p>{p.authors.join(', ') || 'Authors not recorded'} · {p.year ?? 'Year not recorded'}</p><div className="badge-row">{p.doi && <a href={safeExternal(`https://doi.org/${p.doi}`)} target="_blank" rel="noreferrer">DOI {p.doi}</a>}{p.source_urls.filter(url => safeExternal(url)).map((url, i) => <a href={safeExternal(url)} key={i} target="_blank" rel="noreferrer">Source</a>)}</div><p>{p.pdf_status} · {p.saved_segments} saved segments</p><p className="muted">{p.note}</p><a className="text-link report-workspace-link" href={`#/papers/${p.paper_id}`}>Open paper workspace<Icon name="arrow" size={15}/></a></article>)}</div></section>
+    <section id="report-findings" className="report-section"><h2>Key findings and interpretations</h2><p className="report-section-intro">Approval status is shown on each interpretation. Provisional statements are material for source review.</p>{d.findings.map(e => <Entry entry={e} key={e.entry_id}/>)}{!d.findings.length && <div className="report-empty">No findings are recorded in this snapshot.</div>}</section>
+    <section id="report-questions" className="report-section"><h2>Candidate research questions</h2><p className="report-section-intro">These formulations do not establish distinct or literature-wide research gaps. Academic importance has not been independently established.</p>{d.questions.map(e => <Entry entry={e} key={e.entry_id}/>)}{!d.questions.length && <div className="report-empty">No candidate questions are recorded in this snapshot.</div>}</section>
+    <section className="report-section"><h2>Research objectives and study limitations</h2><details className="report-context"><summary>Read saved objectives, limitations and future directions</summary>{d.context.map(e => <div key={e.entry_id}><span className="eyebrow">{e.role_label}</span><Entry entry={e}/></div>)}{!d.context.length && <p>No additional interpretations recorded.</p>}</details></section>
+    <section id="report-opportunities" className="report-section"><h2>Research opportunities</h2>{d.opportunities.map((o, i) => <article className="report-interpretation" key={i}><div className="badge-row"><Badge>{o.review_status}</Badge><Badge>{o.verification}</Badge></div><h3>{o.question}</h3><p>{o.rationale}</p><ul>{o.papers.map(p => <li key={p}>{p}</li>)}</ul><div className="report-score-grid">{o.scores.map(s => <div key={s.label}><strong>{s.label}</strong><p>{s.value === null ? 'Not assessed' : `${s.value} / 5`}</p><small>{s.reason}</small></div>)}</div><Passages evidence={o.evidence}/><p className="muted">{o.uncertainty}</p></article>)}{!d.opportunities.length && <div className="report-empty"><Icon name="opportunities" size={25}/><h3>No approved research opportunities are available in this snapshot.</h3><p>Review source interpretations and complete cross-paper assessment and literature verification before drawing broader conclusions.</p><a className="text-link report-workspace-link" href="#/questions">Return to research questions<Icon name="arrow" size={15}/></a></div>}</section>
+    <section className="report-section"><h2>Methodology</h2>{d.methodology.map((p, i) => <p key={i}>{p}</p>)}</section>
+    <section className="report-section"><h2>Limitations</h2><ul>{d.limitations.map((p, i) => <li key={i}>{p}</li>)}</ul></section>
+    <details className="report-technical-appendix"><summary>Technical Appendix · source and processing audit</summary><p className="muted">Audit details from the saved snapshot. They do not change research or review status.</p><Audit fields={d.technical_appendix.fields} warnings={d.technical_appendix.warnings}/>{d.technical_appendix.papers.map((p, i) => <section key={i}><h3>{p.paper_title}</h3><Audit fields={p.fields} warnings={p.warnings}/></section>)}</details>
+    <footer className="research-document-footer">Research Gap Discovery · Saved evidence for researcher review</footer>
+  </article>;
+}

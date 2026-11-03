@@ -47,6 +47,29 @@ export interface PaperDetail extends PaperSummary { review: ReviewResult | null 
 export interface Report {
   report_id: string; created_at: string; topic: string; source: Source; paper_count: number;
   has_excel: boolean; html_url: string; excel_url: string | null;
+  title: string; report_kind: 'technical' | 'synthetic' | 'research'; review_status: string;
+  approved_questions: number; question_formulations: number; viewer_url: string;
+  history_group: string; content_signature: string;
+}
+export interface ReportEvidence { quote: string; page_number: number | null; location_status: string }
+export interface ReportEntry {
+  entry_id: string; role: Role; role_label: string; text: string; attribution: string | null; reason: string;
+  paper_id: string; paper_title: string; paper_year: number | null; doi: string | null;
+  approved: boolean; decision: Decision; review_label: string; evidence: ReportEvidence[]; notes: string; needs_review: boolean;
+}
+export interface ReportDocument {
+  title: string; topic: string; created_at: string; date_label: string; kind: Report['report_kind']; state: string; notice: string;
+  summary: string[];
+  counts: { papers: number; acquired_pdfs: number; completed_ai_papers: number; segment_papers: number; saved_segments: number;
+    original_question_formulations: number; approved_questions: number; approved_findings: number; reviewed_papers: number };
+  papers: { paper_id: string; title: string; authors: string[]; year: number | null; doi: string | null; source_urls: string[];
+    status: string; pdf_status: string; saved_segments: number; approved: boolean; note: string }[];
+  findings: ReportEntry[]; questions: ReportEntry[]; context: ReportEntry[];
+  opportunities: { question: string; rationale: string; uncertainty: string; review_status: string; verification: string;
+    scores: { label: string; value: number | null; reason: string }[]; papers: string[]; evidence: ReportEvidence[] }[];
+  methodology: string[]; limitations: string[];
+  technical_appendix: { fields: { label: string; value: string }[]; warnings: string[];
+    papers: { paper_title: string; fields: { label: string; value: string }[]; warnings: string[] }[] };
 }
 export interface Dashboard {
   source: Source;
