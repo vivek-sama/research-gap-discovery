@@ -1,0 +1,3 @@
+# Optional preferred reader where Windows policy permits its native DLL.
+-r requirements.txt
+PyMuPDF==1.28.2

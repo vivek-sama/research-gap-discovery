@@ -29,4 +29,11 @@
 
 ## Current status
 
-Repository scaffolding only. No model/API choice, data schema, package dependencies, or Python code is finalized yet.
+Phase 1 discovery is implemented, with the prior live run preserved in
+`phase-1-evaluation.md`. Milestone 2 adds core/background relevance classification,
+PDF acquisition/manual import, page-preserving extraction, and structured
+individual-paper Gemini analysis with quote validation. Offline tests use
+synthetic PDFs and mocked APIs. The four benchmark PDFs and human annotations
+are still needed; no live paper analysis has been approved for this milestone.
+Cross-paper synthesis, gap verification, final rankings, and reporting remain
+future work. See `milestone-2-paper-processing.md` for the review handoff.

@@ -5,9 +5,22 @@ development plan, and evaluation plan remain the governing project documents.
 No PDFs are downloaded, processed, or analyzed. No research gaps or HTML reports
 are generated.
 
+Milestone 2 adds a separate [paper-processing workflow](milestone-2-paper-processing.md).
+Discovery now also labels metadata as `core`, `related`, or `unrelated` for the
+AI/VC topic. Core AI-assisted investor tasks sort ahead of financing/innovation
+of AI companies, regardless of lexical score ties. `relevance_reasons` and
+`classification_version` make this auditable. Existing lexical scores and year
+filters remain; background records excluded from the final selection are retained
+in `background_papers`, including records below the selection threshold. These
+heuristics use metadata only and add no model calls.
+
 ## Environment and offline tests
 
 The implementation has **no third-party dependencies** and needs no installation.
+This applies to discovery alone. The full repository test suite now also tests
+paper processing and requires `requirements.txt` in the external virtual
+environment; see the Milestone 2 guide. To run only discovery's tests without
+third-party dependencies, use `python -m unittest discover -s tests -p test_discovery.py -v`.
 It uses Python's `urllib`, `sqlite3`, `dataclasses`, and `unittest`. The offline test
 suite has been run with the locally installed Python **3.15.2** on Windows. Keep
 using your existing virtual environment outside OneDrive; select its interpreter

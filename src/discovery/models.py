@@ -42,6 +42,8 @@ class Paper:
     provenance: list[dict] = field(default_factory=list)
     relevance_score: float = 0.0
     matched_terms: list[str] = field(default_factory=list)
+    relevance_category: str = "unclassified"
+    relevance_reasons: list[str] = field(default_factory=list)
 
     @property
     def is_ssrn(self):

@@ -1,8 +1,8 @@
 # Research Gap Discovery Pipeline
 
-**Status:** Planning and repository setup — no pipeline implementation yet.
+**Status:** Phase 1 discovery and Milestone 2 individual-paper processing implemented. Offline validation passes; live paper analysis and the four-paper benchmark still require approval/source material.
 
-A Python research tool being planned to support an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
+A Python research tool supporting an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
 
 ## Initial research scope
 
@@ -32,19 +32,25 @@ A Python research tool being planned to support an academic paper on **artificia
 ## Repository organization
 
 - **docs/** — requirements, architecture, development milestones, evaluation plan.
-- **src/discovery/** — future academic search and citation discovery.
-- **src/extraction/** — future PDF/text extraction.
-- **src/analysis/** — future per-paper and cross-paper analysis.
+- **src/discovery/** — academic search, direction classification and citation discovery.
+- **src/processing/** — PDF acquisition, manual import, local artifacts and processing commands.
+- **src/extraction/** — page-preserving PDF/text extraction.
+- **src/analysis/** — individual-paper analysis and quote validation; cross-paper analysis is deferred.
 - **src/verification/** — future gap re-search and classification.
 - **src/reporting/** — future HTML and Excel exports.
-- **tests/** — future automated tests and benchmark fixtures.
+- **tests/** — offline automated tests and synthetic PDF fixtures.
 - **data/** — local-only PDFs, caches, and database files (ignored by Git).
 - **reports/** — local generated HTML and Excel outputs (ignored by Git).
 
 ## Development approach
 
-Build locally on Windows with Python and VS Code. Implement and test one component at a time using feature branches; keep **main** stable. Do not add pipeline code until the requirements and design are reviewed.
+Build locally on Windows with Python and VS Code. Implement and test one component at a time using feature branches; keep **main** stable. Live analysis requires explicit approval, provider-sharing authorization, and confirmation of provider-side free-tier settings.
 
 The repository is currently **private**. Do not commit API keys, full-text PDFs, unpublished material, private notes, or generated datasets. Share public-facing results only after an explicit review of source rights and sensitive information.
 
 See [project requirements](docs/project-requirements.md), [architecture](docs/architecture.md), [evaluation plan](docs/evaluation-plan.md), and [development plan](docs/development-plan.md).
+
+For commands and installation, see [Phase 1 discovery](docs/phase-1-discovery.md) and
+[Milestone 2 paper processing](docs/milestone-2-paper-processing.md). No OCR,
+cross-paper synthesis, literature-wide novelty verification, or final dashboard
+is implemented. Matching a quote to a page does not verify its interpretation.

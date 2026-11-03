@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from .models import DiscoveryError, deduplicate
 from .queries import PROMPT_VERSION
-from .ranking import rank
+from .ranking import CLASSIFICATION_VERSION, rank
 
 
 @dataclass(frozen=True)
@@ -106,8 +106,11 @@ def discover(topic, keywords, generator, sources, store, options=Options()):
         "bounds": {"expansion_rounds": 1 if options.expansion_seeds else 0, "expanded_seeds": len(seeds),
                    "max_papers": options.max_papers, "min_relevance": options.min_relevance},
         "papers": [p.to_dict() for p in selected],
+        "classification_version": CLASSIFICATION_VERSION,
+        "background_papers": [p.to_dict() for p in ranked if p.relevance_category == "related" and id(p) not in selected_ids],
         "excluded_candidates": [{"title": p.title, "doi": p.doi, "source_ids": p.source_ids,
                                  "score": p.relevance_score,
+                                 "relevance_category": p.relevance_category, "relevance_reasons": p.relevance_reasons,
                                  "reason": "below_relevance_threshold" if p.relevance_score < options.min_relevance else "result_limit"}
                                 for p in ranked if id(p) not in selected_ids],
         "limitations": ["Bounded first-page searches and one-hop expansion are not exhaustive.",

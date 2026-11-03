@@ -1,4 +1,9 @@
-# Planned architecture (no code implemented)
+# Project architecture
+
+Discovery and individual-paper processing are implemented. The end-to-end flow
+below remains the target architecture; cross-paper synthesis, gap verification,
+and reporting are deferred. See [Milestone 2](milestone-2-paper-processing.md) for
+the implemented commands, records, bounds, and limitations.
 
 ## Data flow
 
@@ -50,3 +55,30 @@ Persistent storage: SQLite (local, ignored by Git); exports generated on demand.
 ## Scope boundary
 
 First develop against the AI-in-venture-capital paper; modular boundaries are intended to support later research topics, but a generalized workflow is **not** part of the first release.
+
+## Implemented individual-paper boundaries
+
+- `processing.records.ProcessingStore` extends the discovery SQLite store with
+  versioned artifacts and append-only processing events. Existing discovery tables
+  are preserved. IDs derive from normalized DOI, source identifier, or metadata;
+  acquired PDFs use SHA-256 content filenames and can be shared by duplicate records.
+- `processing.acquisition` is isolated from API transport. Its HTTPS connections
+  pin validated public DNS addresses while retaining hostname TLS verification.
+  Each redirect is checked again. No API headers, cookies, SSRN authentication,
+  paywall access, or browser sessions are used. Manual imports remain local.
+- `extraction.reader` prefers PyMuPDF when loadable; `pypdf` is the tested fallback
+  for this Windows environment, where Application Control blocks PyMuPDF's DLL.
+  Physical page numbers, text, optional block coordinates/printed labels, detected
+  headings, engine/version, and quality flags are persisted. No OCR is performed.
+- `analysis.paper` sends bounded page fragments to one explicitly configured
+  Gemini model and consolidates segments from that same paper only. Segment
+  checkpoints permit resumption. Content, metadata, model, prompt, segmentation
+  policy, and extraction version participate in cache identities.
+- `analysis.schema` validates responses locally; `analysis.evidence` locates exact
+  whitespace-normalized quotes on the claimed physical pages. Quote verification,
+  semantic interpretation, author attribution, and literature verification are
+  distinct. Every analysis requires human review; gaps never imply global novelty.
+- `python -m processing` provides explicit acquisition/import/extract/analyze/show
+  stages. It processes one selected paper at a time and requires separate approval
+  for PDF downloads and provider submission. Failure events preserve earlier
+  successful artifacts; source content changes invalidate reuse.

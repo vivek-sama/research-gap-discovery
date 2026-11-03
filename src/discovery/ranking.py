@@ -160,6 +160,39 @@ def contains(text, phrase):
     return bool(re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text))
 
 
+CLASSIFICATION_VERSION = "vc-relevance-v1"
+VENTURE = ("venture capital", "vc", "vcs", "angel investor", "angel investors", "startup", "startups", "start up", "start ups", "pitch deck", "entrepreneurial finance", "early stage", "seed funding")
+DECISION = ("screening", "evaluation", "evaluations", "evaluating", "due diligence", "deal sourcing", "deal selection", "investment decisions", "investment decision", "venture capital decisions", "venture capital decision", "investment analysis", "risk assessment", "investment accuracy", "decision accuracy", "investor reliance", "investor confidence", "investor trust", "trust in ai", "investor behavior", "investor behaviour", "information asymmetry", "investment recommendations", "decision making")
+AI_BUSINESS = (
+    r"(?:investments?|investing|financing|funding) (?:in|of|into) (?:artificial intelligence|ai)(?: businesses| companies| startups| ventures)?",
+    r"(?:artificial intelligence|ai) (?:companies|startups|businesses|ventures|innovation)",
+    r"startup ai innovation",
+)
+
+
+def classify(title, abstract):
+    """Metadata signals describe research direction, never the paper's findings."""
+    text = " ".join(re.findall(r"\w+", (title + " " + abstract).casefold()))
+    ai = any(contains(text, p) for p in AI)
+    venture = any(contains(text, p) for p in VENTURE)
+    direction_in = any(re.search(p, title) for p in AI_BUSINESS)
+    # A local sentence must connect AI and an analytical task; domain co-occurrence
+    # alone cannot establish that investors are using AI.
+    sentences = [title, *[" ".join(re.findall(r"\w+", s.casefold())) for s in re.split(r"[.!?;\n]", abstract)]]
+    analytical = any(any(contains(s, p) for p in AI) and any(contains(s, p) for p in DECISION) for s in sentences)
+    if ai and venture and analytical and not direction_in:
+        return "core", ["AI method and investor/startup analytical task occur together", "Venture/startup context present"]
+    # Explicit use in the abstract can override an investment-in-AI title, while
+    # a mere incidental mention of investor behavior cannot.
+    explicit_use = any(re.search(r"(?:using|use of|apply|applying|assisted by|powered by) (?:artificial intelligence|ai|machine learning|generative ai)", s)
+                       and any(contains(s, p) for p in DECISION) for s in sentences[1:])
+    if ai and venture and analytical and explicit_use:
+        return "core", ["Abstract explicitly describes AI use for an analytical task", "Investment-in-AI title also present; review scope manually"]
+    if venture or (ai and any(contains(text, p) for p in VC)):
+        return "related", ["Financing/innovation of AI businesses" if direction_in else "Broader venture/financial context; AI-assisted investor use not established"]
+    return "unrelated", ["No meaningful venture or financial-decision context found in metadata"]
+
+
 def rank(papers, topic, keywords=()):
     topic_lower = topic.casefold()
     require_ai = contains(topic_lower, "artificial intelligence") or contains(topic_lower, "ai")
@@ -169,6 +202,12 @@ def rank(papers, topic, keywords=()):
     for paper in papers:
         title = " ".join(re.findall(r"\w+", paper.title.casefold()))
         text = title + " " + " ".join(re.findall(r"\w+", (paper.abstract or "").casefold()))
+        abstract = (paper.abstract or "").casefold()
+        if require_ai and require_vc:
+            paper.relevance_category, paper.relevance_reasons = classify(title, abstract)
+        else:
+            paper.relevance_category = "unclassified"
+            paper.relevance_reasons = ["VC direction classifier applies only to the AI/VC topic"]
         groups = [g for required, g in ((require_ai, AI), (require_vc, VC)) if required]
 
         # Domain concept matching
@@ -221,5 +260,6 @@ def rank(papers, topic, keywords=()):
         else:
             paper.relevance_score = round(0.75 * coverage + 0.25 * title_coverage, 4)
 
-    return sorted(papers, key=lambda p: (-p.relevance_score, -int(p.is_ssrn), -(p.year or 0), p.title.casefold()))
+    priorities = {"core": 0, "related": 1, "unclassified": 1, "unrelated": 2}
+    return sorted(papers, key=lambda p: (priorities[p.relevance_category], -p.relevance_score, -int(p.is_ssrn), -(p.year or 0), p.title.casefold()))
 
