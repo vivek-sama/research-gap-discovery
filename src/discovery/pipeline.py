@@ -68,19 +68,41 @@ def discover(topic, keywords, generator, sources, store, options=Options()):
     selected = [p for p in ranked if p.relevance_score >= options.min_relevance][:options.max_papers]
     selected_ids = {id(p) for p in selected}
     search_log = [event for s in sources for event in s.log]
+
+    raw_provider = getattr(generator, "provider", None)
+    provider = raw_provider if isinstance(raw_provider, str) else "gemini"
+    raw_model = getattr(generator, "model", None)
+    model = raw_model if isinstance(raw_model, str) else "mock" if provider == "gemini" else None
+    raw_pv = getattr(generator, "prompt_version", None)
+    prompt_version = raw_pv if isinstance(raw_pv, str) else PROMPT_VERSION if provider == "gemini" else None
+
+    raw_hits = sum(event.get("received", 0) for event in search_log)
+    invalid_records = sum(event.get("invalid_records", 0) for event in search_log)
+    in_range_candidates = sum(type(p.year) is int and options.start_year <= p.year <= options.end_year for p in candidates)
+    excluded_by_year = sum(type(p.year) is not int or not options.start_year <= p.year <= options.end_year for p in candidates)
+    duplicates = in_range_candidates - len(ranked)
+
     result = {
         "topic": topic, "keywords": list(keywords), "queries": queries,
-        "query_generation": {"provider": "gemini", "model": getattr(generator, "model", "mock"), "prompt_version": PROMPT_VERSION},
+        "query_generation": {"provider": provider, "model": model, "prompt_version": prompt_version},
         "year_range": [options.start_year, options.end_year],
         "status": "failed" if not successful else "partial" if errors else "complete_within_bounds",
         "errors": errors, "search_log": search_log,
-        "counts": {"raw_hits": sum(event.get("received", 0) for event in search_log),
-                   "parsed_hits": len(candidates),
-                   "invalid_records": sum(event.get("invalid_records", 0) for event in search_log),
-                   "unique_in_year_range": len(ranked),
-                   "excluded_year_or_missing_year": sum(type(p.year) is not int or not options.start_year <= p.year <= options.end_year for p in candidates),
-                   "duplicates": sum(type(p.year) is int and options.start_year <= p.year <= options.end_year for p in candidates) - len(ranked),
-                   "selected": len(selected), "source_operations": attempted},
+        "counts": {
+            "total_discovered": raw_hits,
+            "raw_hits": raw_hits,
+            "parsed_hits": len(candidates),
+            "invalid_records": invalid_records,
+            "excluded_by_year": excluded_by_year,
+            "excluded_year_or_missing_year": excluded_by_year,
+            "duplicates": duplicates,
+            "unique_in_year_range": len(ranked),
+            "relevant_selected": len(selected),
+            "selected": len(selected),
+            "source_operations": attempted,
+            "successful_operations": successful,
+            "failed_operations": len(errors),
+        },
         "bounds": {"expansion_rounds": 1 if options.expansion_seeds else 0, "expanded_seeds": len(seeds),
                    "max_papers": options.max_papers, "min_relevance": options.min_relevance},
         "papers": [p.to_dict() for p in selected],

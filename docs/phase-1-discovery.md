@@ -80,6 +80,19 @@ receives the topic and keywords, not local papers. Its validated plan contains
 query. Invalid, blocked, or truncated model responses fail before metadata search.
 There is no silent fallback pretending that handwritten queries were AI generated.
 
+If Gemini is unavailable or its free-tier quota is exhausted, manual queries
+may be explicitly provided via `--manual-query` (repeatable) or
+`--manual-query-file <path>`. Manual mode bypasses Gemini query generation and does
+not require `GEMINI_API_KEY` or `GEMINI_MODEL`, while preserving `--approve-live-calls`
+authorization and all security, validation, and cost controls.
+
+```powershell
+python -m discovery --approve-live-calls `
+  --manual-query 'AI venture capital' `
+  --manual-query 'machine learning startup screening' `
+  --max-papers 5 --expansion-seeds 1
+```
+
 For the independent discovery evaluation, omit `--keyword` and use only the broad
 topic. Do not seed the four known paper titles. Review relevance manually and
 record precision as a count and denominator; no accuracy claim is made here.
@@ -115,11 +128,14 @@ record precision as a count and denominator; no accuracy claim is made here.
   to avoid collapsing separately published versions. Merging retains source IDs,
   links, the longest available abstract, and discovery provenance.
 - Ranking is deterministic and lexical. For the initial topic, both an AI concept
-  and a venture/startup concept must match to meet the default relevance threshold
-  of 0.6. Scores include topic/keyword coverage and title matches. SSRN preference
-  breaks relevance ties. Scores are heuristics, not probabilities; synonyms and
-  missing abstracts can cause false positives/negatives. Other topics use token
-  overlap and need their own human evaluation.
+  and a venture/startup/investment-decision concept must match to meet the default
+  relevance threshold of 0.6. Scoring encompasses closely related research
+  including startup evaluation and prediction, investor behavior, information asymmetry,
+  and financial decision-making. Single-domain papers (e.g. AI in healthcare, or
+  traditional VC governance without AI) are strictly capped below 0.60 to eliminate
+  false positives, even when keywords match. SSRN preference breaks relevance ties.
+  Scores are heuristics, not probabilities; synonyms and missing abstracts can
+  cause false negatives. Other topics use token overlap and need their own human evaluation.
 - Select up to 20 papers by default (maximum 50). No minimum yield is promised;
   zero selected papers is a possible, visible outcome, not evidence of novelty.
 

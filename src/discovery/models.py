@@ -45,8 +45,8 @@ class Paper:
 
     @property
     def is_ssrn(self):
-        return bool(self.doi and self.doi.startswith("10.2139/ssrn.")) or any(
-            "ssrn" in v.casefold() for v in self.venues
+        return bool(self.doi and self.doi.startswith("10.2139/")) or any(
+            "ssrn" in str(v).casefold() for v in self.venues
         ) or any(
             (urlsplit(u).hostname or "").lower() in {"ssrn.com", "www.ssrn.com", "papers.ssrn.com"}
             for u in self.source_urls
@@ -70,7 +70,7 @@ def deduplicate(papers):
         for old in result:
             if old.doi and paper.doi and old.doi != paper.doi:
                 continue
-            same_id = any(old.source_ids.get(k) == v for k, v in paper.source_ids.items())
+            same_id = any(bool(v) and old.source_ids.get(k) == v for k, v in paper.source_ids.items())
             same_title = (
                 normalized_title(old.title) == normalized_title(paper.title)
                 and old.year is not None and old.year == paper.year
@@ -86,7 +86,7 @@ def deduplicate(papers):
         match.year = match.year if match.year is not None else paper.year
         if len(paper.abstract or "") > len(match.abstract or ""):
             match.abstract = paper.abstract
-        match.source_ids.update(paper.source_ids)
+        match.source_ids.update({k: v for k, v in paper.source_ids.items() if v})
         for name in ("authors", "source_urls", "pdf_urls", "venues", "publication_status", "referenced_ids", "provenance"):
             target = getattr(match, name)
             for item in getattr(paper, name):

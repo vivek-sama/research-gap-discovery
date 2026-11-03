@@ -1,6 +1,6 @@
 """Offline behavioral and API-contract tests. No real credentials or requests."""
 
-from contextlib import closing, redirect_stderr
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from io import BytesIO, StringIO
@@ -16,7 +16,7 @@ from discovery.__main__ import main
 from discovery.clients import OpenAlex, SemanticScholar, openalex_paper, semantic_paper
 from discovery.models import DiscoveryError, Paper, deduplicate, normalize_doi
 from discovery.pipeline import Options, discover
-from discovery.queries import GeminiQueries
+from discovery.queries import GeminiQueries, ManualQueries
 from discovery.ranking import rank
 from discovery.storage import Store
 from discovery.transport import NoRedirects, Transport
@@ -316,6 +316,237 @@ class PipelineTests(LocalTest):
         with patch.dict("os.environ", env, clear=True), patch("discovery.__main__.Transport") as transport, redirect_stderr(StringIO()):
             self.assertEqual(main(["--approve-live-calls", "--output", "../unsafe.json"]), 2)
             transport.assert_not_called()
+
+
+class RelevanceFilteringTests(unittest.TestCase):
+    """Objective 1 tests: relevant, irrelevant, and borderline cases for AI in VC."""
+
+    def test_relevant_cases_scored_above_threshold(self):
+        topic = "Artificial Intelligence in Venture Capital"
+        cases = [
+            Paper("Machine Learning in Venture Capital", 2022, abstract="Startup screening and algorithmic deal selection."),
+            Paper("Predicting Startup Success with Deep Learning", 2023, abstract="Evaluating early-stage ventures using neural networks."),
+            Paper("Algorithmic Deal Screening in Venture Funding", 2021, abstract="Using predictive models for investment decision making."),
+            Paper("Artificial Intelligence and Angel Investment Decisions", 2024, abstract="Machine learning models assist angel investors in due diligence."),
+            Paper("Information Asymmetry and Investor Behavior in Early-Stage Financing", 2023, abstract="Algorithmic screening mitigates information asymmetry for venture capitalists."),
+            Paper("Large Language Models for Pitch Deck Analysis", 2024, abstract="Automated evaluation of seed funding pitch decks using generative AI."),
+        ]
+        ranked = rank(cases, topic)
+        for p in ranked:
+            self.assertGreaterEqual(p.relevance_score, 0.60, f"Expected relevant paper {p.title!r} to score >= 0.60, got {p.relevance_score}")
+            self.assertTrue(any(t in p.matched_terms for t in ("machine learning", "deep learning", "algorithmic", "neural network", "predictive model", "large language model", "generative ai", "artificial intelligence")))
+
+    def test_irrelevant_cases_scored_below_threshold(self):
+        topic = "Artificial Intelligence in Venture Capital"
+        cases = [
+            # Medical AI (has AI, no VC)
+            Paper("Deep Learning in Radiology and Medical Diagnostics", 2022, abstract="Convolutional neural networks for tumor segmentation."),
+            # General NLP (has AI, no VC)
+            Paper("Transformer Architectures for Multilingual Machine Translation", 2023, abstract="Attention mechanisms for low-resource language pairs."),
+            # Traditional VC without AI (has VC, no AI)
+            Paper("Contracting and Board Rights in Venture Capital Syndicates", 2021, abstract="Staged financing and voting agreements in early-stage startups."),
+            # Traditional Startup Accounting (has VC, no AI)
+            Paper("Cash Flow Valuation Methods for Seed Stage Ventures", 2020, abstract="Discounted cash flows and market multiples for startup valuation."),
+            # Completely unrelated
+            Paper("Quantum Dot Efficiency in Photovoltaic Cells", 2023, abstract="Nanoscale semiconductor properties under concentrated solar radiation."),
+        ]
+        ranked = rank(cases, topic)
+        for p in ranked:
+            self.assertLess(p.relevance_score, 0.60, f"Expected irrelevant paper {p.title!r} to score < 0.60, got {p.relevance_score}")
+
+    def test_false_positive_with_generic_keywords_prevented(self):
+        """Even with matching user keywords, single-domain papers must not reach 0.60."""
+        topic = "Artificial Intelligence in Venture Capital"
+        keywords = ["decision making", "prediction", "evaluation"]
+        # AI only, matches keywords in medical context
+        paper = Paper("Neural Networks for Medical Decision Making and Outcome Prediction", 2023,
+                      abstract="We study clinical decision making and patient evaluation using machine learning.")
+        ranked = rank([paper], topic, keywords)
+        self.assertLess(ranked[0].relevance_score, 0.60)
+
+    def test_borderline_cases(self):
+        topic = "Artificial Intelligence in Venture Capital"
+        # Borderline related research: Algorithmic decision making + investor behavior + financial decision making
+        borderline_relevant = Paper("Algorithmic Decision-Making, Investor Behavior, and Information Asymmetry in Financial Markets", 2023,
+                                     abstract="We evaluate how predictive algorithms influence financial decision making and mitigate information asymmetry.")
+        result = rank([borderline_relevant], topic)
+        self.assertGreaterEqual(result[0].relevance_score, 0.60)
+
+        # Borderline: Traditional startup survival with no AI/ML/predictive modeling
+        borderline_vc_only = Paper("Startup Survival and Founder Demographics in Early-Stage Companies", 2021,
+                                   abstract="Statistical regression of founder education on startup survival.")
+        self.assertLess(rank([borderline_vc_only], topic)[0].relevance_score, 0.60)
+
+        # Borderline: Matches both domains only in abstract (weak match, no title match)
+        weak_both = Paper("Empirical Methods in Technology Strategy", 2022,
+                          abstract="Briefly mentions machine learning models for evaluating startup investments.")
+        res = rank([weak_both], topic)
+        self.assertGreaterEqual(res[0].relevance_score, 0.60)
+        self.assertEqual(res[0].relevance_score, 0.70)  # base score without title or depth bonus
+
+    def test_matched_terms_explainability(self):
+        paper = Paper("Machine Learning in Venture Capital", 2023,
+                      abstract="Predictive analytics for startup evaluation and due diligence.")
+        ranked = rank([paper], "Artificial Intelligence in Venture Capital", ["due diligence"])
+        self.assertIn("machine learning", ranked[0].matched_terms)
+        self.assertIn("venture capital", ranked[0].matched_terms)
+        self.assertIn("due diligence", ranked[0].matched_terms)
+
+
+class ManualQueriesTests(unittest.TestCase):
+    """Objective 2 tests: Manual query generator and fallback options."""
+
+    def test_manual_queries_validation_and_deduplication(self):
+        queries = ["  AI in venture capital  ", "machine learning startup screening", "AI in venture capital"]
+        gen = ManualQueries(queries)
+        self.assertEqual(gen.generate(), ["AI in venture capital", "machine learning startup screening"])
+        self.assertEqual(gen.provider, "manual")
+        self.assertEqual(gen.model, "manual")
+
+    def test_manual_queries_bounds(self):
+        with self.assertRaises(DiscoveryError):
+            ManualQueries([])
+        with self.assertRaises(DiscoveryError):
+            ManualQueries(["ab"])  # < 3 chars
+        with self.assertRaises(DiscoveryError):
+            ManualQueries(["x" * 241])  # > 240 chars
+        with self.assertRaises(DiscoveryError):
+            ManualQueries([f"query number {i}" for i in range(11)])  # > 10 queries
+
+    def test_cli_manual_queries_bypasses_gemini_key_check(self):
+        """Manual mode must not require GEMINI_API_KEY, GEMINI_MODEL, or FREE_TIER_CONFIRMED."""
+        with patch.dict("os.environ", {}, clear=True), patch("discovery.__main__.discover") as mock_disc, patch("discovery.__main__.Store"), patch("discovery.__main__.Transport"), redirect_stdout(StringIO()):
+            mock_disc.return_value = {
+                "status": "complete_within_bounds", "papers": [], "errors": [],
+                "query_generation": {"provider": "manual", "model": None, "prompt_version": None}
+            }
+            # Omit all Gemini env vars; run with --manual-query and --approve-live-calls
+            exit_code = main(["--approve-live-calls", "--manual-query", "AI venture capital"])
+            self.assertEqual(exit_code, 0)
+            mock_disc.assert_called_once()
+            generator = mock_disc.call_args[0][2]
+            self.assertIsInstance(generator, ManualQueries)
+            self.assertEqual(generator.queries, ["AI venture capital"])
+
+    def test_cli_manual_query_file(self):
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as tf:
+            tf.write("AI venture capital\nmachine learning startup prediction\n")
+            tf_path = tf.name
+        try:
+            with patch.dict("os.environ", {}, clear=True), patch("discovery.__main__.discover") as mock_disc, patch("discovery.__main__.Store"), patch("discovery.__main__.Transport"), redirect_stdout(StringIO()):
+                mock_disc.return_value = {
+                    "status": "complete_within_bounds", "papers": [], "errors": [],
+                    "query_generation": {"provider": "manual", "model": None, "prompt_version": None}
+                }
+                exit_code = main(["--approve-live-calls", "--manual-query-file", tf_path])
+                self.assertEqual(exit_code, 0)
+                generator = mock_disc.call_args[0][2]
+                self.assertEqual(len(generator.queries), 2)
+        finally:
+            Path(tf_path).unlink(missing_ok=True)
+
+    def test_missing_manual_query_file_fails(self):
+        with patch.dict("os.environ", {}, clear=True), redirect_stderr(StringIO()):
+            exit_code = main(["--approve-live-calls", "--manual-query-file", "nonexistent_file.txt"])
+            self.assertEqual(exit_code, 2)
+
+
+class ResearchStatisticsTests(unittest.TestCase):
+    """Objective 3 tests: Transparency and accuracy of discovery statistics."""
+
+    def test_statistics_breakdown(self):
+        store = Mock()
+        store.save.side_effect = lambda res: res
+        generator = ManualQueries(["AI venture capital"])
+
+        source = Mock()
+        source.name = "mock_source"
+        p1 = Paper("AI in VC", 2023, ["Ada"], doi="10.1234/vc1")
+        p1_dup = Paper("AI in VC", 2023, ["Ada"], doi="10.1234/vc1")
+        p_old = Paper("Old AI in VC", 2018, ["Bob"], doi="10.1234/vc2")
+        source.search.return_value = [p1, p1_dup, p_old]
+        source.log = [{"source": "mock_source", "received": 4, "parsed": 3, "invalid_records": 1}]
+
+        record = discover("Artificial Intelligence in Venture Capital", [], generator, [source], store,
+                          Options(expansion_seeds=0, start_year=2020, end_year=2026))
+
+        counts = record["counts"]
+        self.assertEqual(counts["total_discovered"], 4)
+        self.assertEqual(counts["raw_hits"], 4)
+        self.assertEqual(counts["parsed_hits"], 3)
+        self.assertEqual(counts["invalid_records"], 1)
+        self.assertEqual(counts["excluded_by_year"], 1)
+        self.assertEqual(counts["duplicates"], 1)
+        self.assertEqual(counts["unique_in_year_range"], 1)
+        self.assertEqual(counts["source_operations"], 1)
+        self.assertEqual(counts["successful_operations"], 1)
+        self.assertEqual(counts["failed_operations"], 0)
+
+
+class IntegrationRegressionTests(unittest.TestCase):
+    """Objective 4 tests: API integration contracts, response parsing edge cases, and regression tests."""
+
+    def test_deduplicate_with_empty_or_none_source_ids(self):
+        p1 = Paper("Paper A", 2022, source_ids={"semantic_scholar": ""})
+        p2 = Paper("Paper B", 2022, source_ids={"semantic_scholar": ""})
+        deduped = deduplicate([p1, p2])
+        self.assertEqual(len(deduped), 2)
+
+    def test_openalex_paper_handles_malformed_structures(self):
+        row = {
+            "id": "https://openalex.org/W100/",
+            "display_name": "Robust OpenAlex Paper",
+            "publication_year": 2023,
+            "doi": "https://doi.org/10.2139/123456",  # SSRN DOI without ssrn. suffix
+            "locations": [{"source": "not a dict"}, None, {"source": {"display_name": "SSRN Journal"}}],
+            "authorships": [{"author": "not a dict"}, {"author": {"display_name": "Valid Author"}}],
+            "referenced_works": ["https://openalex.org/W200/", "not an id", "https://openalex.org/W300"],
+            "abstract_inverted_index": "not a dict",
+        }
+        paper = openalex_paper(row)
+        self.assertEqual(paper.title, "Robust OpenAlex Paper")
+        self.assertEqual(paper.source_ids, {"openalex": "W100"})
+        self.assertTrue(paper.is_ssrn)
+        self.assertEqual(paper.authors, ["Valid Author"])
+        self.assertIsNone(paper.abstract)
+
+    def test_semantic_paper_handles_string_journal_and_none_ids(self):
+        row = {
+            "paperId": None,
+            "title": "Robust Semantic Paper",
+            "year": 2024,
+            "journal": "String Journal Name",
+            "authors": [{"name": "Author 1"}, "not a dict"],
+            "openAccessPdf": None,
+            "publicationTypes": ["JournalArticle"],
+        }
+        paper = semantic_paper(row)
+        self.assertEqual(paper.title, "Robust Semantic Paper")
+        self.assertEqual(paper.source_ids, {})
+        self.assertEqual(paper.venues, ["String Journal Name"])
+        self.assertEqual(paper.authors, ["Author 1"])
+
+    def test_openalex_search_ssrn_handles_lowercase_source_id(self):
+        transport = Mock()
+        transport.request.side_effect = [
+            {"results": [{"id": "https://openalex.org/s123", "display_name": "SSRN Electronic Journal"}]},
+            {"results": [oa()]},
+        ]
+        source = OpenAlex(transport)
+        results = source.search_ssrn("AI in VC")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(source.ssrn_source_ids, ["S123"])
+
+    def test_openalex_related_references_handles_urls_and_trailing_slashes(self):
+        transport = Mock()
+        transport.request.return_value = {"results": [oa("W99", 2023)]}
+        source = OpenAlex(transport)
+        seed = Paper("Seed", 2022, source_ids={"openalex": "W1"},
+                     referenced_ids=["https://openalex.org/W2/", "W3", "invalid"])
+        related = source.related(seed, "references")
+        self.assertEqual(len(related), 1)
+        call_filter = transport.request.call_args.kwargs["params"]["filter"]
+        self.assertIn("openalex:W2|W3", call_filter)
 
 
 if __name__ == "__main__":

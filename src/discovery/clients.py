@@ -8,53 +8,85 @@ from .models import DiscoveryError, Paper, normalize_doi, web_url
 
 
 def unique(values):
-    return list(dict.fromkeys(v for v in values if v))
+    return list(dict.fromkeys(v.strip() if isinstance(v, str) else v for v in values if v and (not isinstance(v, str) or v.strip())))
 
 
 def abstract_from_index(index):
-    if not index:
+    if not isinstance(index, dict) or not index:
         return None
-    words = sorted((position, word) for word, positions in index.items() for position in positions)
+    words = []
+    for word, positions in index.items():
+        if isinstance(positions, (list, tuple)):
+            for pos in positions:
+                if isinstance(pos, int):
+                    words.append((pos, str(word)))
+    if not words:
+        return None
+    words.sort()
     return " ".join(word for _, word in words) or None
 
 
 def openalex_paper(row):
+    if not isinstance(row, dict):
+        raise ValueError("Row is not a dictionary")
     locations = [row.get("primary_location"), row.get("best_oa_location"), *(row.get("locations") or [])]
     locations = [v for v in locations if isinstance(v, dict)]
-    venues = unique((v.get("source") or {}).get("display_name") for v in locations)
+    venues = unique((v.get("source") or {}).get("display_name") for v in locations if isinstance(v.get("source"), dict))
     doi = normalize_doi(row.get("doi"))
-    preprint = row.get("type") == "preprint" or any("ssrn" in v.lower() for v in venues) or bool(doi and doi.startswith("10.2139/ssrn."))
+    preprint = row.get("type") == "preprint" or any("ssrn" in str(v).lower() for v in venues) or bool(doi and doi.startswith("10.2139/"))
     published = any(v.get("is_published") or v.get("version") == "publishedVersion" for v in locations)
     status = ["preprint_or_working_paper"] if preprint else []
     if published:
         status.append("published_version_reported_peer_review_unverified")
+    raw_title = row.get("display_name")
+    title = str(raw_title).strip() if raw_title else ""
+    ident = str(row.get("id") or "").rstrip("/").rsplit("/", 1)[-1]
+    authorships = [v for v in row.get("authorships") or [] if isinstance(v, dict)]
+    authors = unique(
+        (v.get("author") or {}).get("display_name")
+        for v in authorships
+        if isinstance(v.get("author"), dict)
+    )
+    ref_works = [str(w) for w in row.get("referenced_works") or [] if w]
     return Paper(
-        title=row["display_name"].strip(), year=row.get("publication_year"),
-        authors=unique((v.get("author") or {}).get("display_name") for v in row.get("authorships") or []),
+        title=title, year=row.get("publication_year"),
+        authors=authors,
         abstract=abstract_from_index(row.get("abstract_inverted_index")), doi=doi,
-        source_ids={"openalex": row["id"].rsplit("/", 1)[-1]},
-        source_urls=unique([web_url(row["id"]), *[web_url(v.get("landing_page_url")) for v in locations]]),
+        source_ids={"openalex": ident} if ident else {},
+        source_urls=unique([web_url(row.get("id")), *[web_url(v.get("landing_page_url")) for v in locations]]),
         pdf_urls=unique(web_url(v.get("pdf_url")) for v in locations), venues=venues,
-        publication_status=status or ["unknown"], referenced_ids=row.get("referenced_works") or [],
+        publication_status=status or ["unknown"], referenced_ids=ref_works,
     )
 
 
 def semantic_paper(row):
-    external = row.get("externalIds") or {}
+    if not isinstance(row, dict):
+        raise ValueError("Row is not a dictionary")
+    external = row.get("externalIds") if isinstance(row.get("externalIds"), dict) else {}
     doi = normalize_doi(external.get("DOI"))
-    types = row.get("publicationTypes") or []
-    venue = row.get("venue") or (row.get("journal") or {}).get("name")
-    preprint = "Preprint" in types or "ssrn" in (venue or "").lower() or bool(doi and doi.startswith("10.2139/ssrn."))
-    urls = [web_url(row.get("url"))]
+    types = row.get("publicationTypes") if isinstance(row.get("publicationTypes"), list) else []
+    journal = row.get("journal")
+    journal_name = journal.get("name") if isinstance(journal, dict) else journal if isinstance(journal, str) else None
+    venue = row.get("venue") or journal_name
+    preprint = "Preprint" in types or "ssrn" in str(venue or "").lower() or bool(doi and doi.startswith("10.2139/"))
+    raw_url = web_url(row.get("url"))
+    urls = [raw_url] if raw_url else []
     if doi:
         urls.append("https://doi.org/" + doi)
+    raw_title = row.get("title")
+    title = str(raw_title).strip() if raw_title else ""
+    paper_id = str(row.get("paperId") or "").strip()
+    authors_list = [a for a in row.get("authors") or [] if isinstance(a, dict)]
+    authors = unique(a.get("name") for a in authors_list)
+    open_access = row.get("openAccessPdf") if isinstance(row.get("openAccessPdf"), dict) else {}
+    pdf_urls = unique([web_url(open_access.get("url"))])
     return Paper(
-        title=row["title"].strip(), year=row.get("year"),
-        authors=unique(a.get("name") for a in row.get("authors") or []), abstract=row.get("abstract") or None,
-        doi=doi, source_ids={"semantic_scholar": row["paperId"]}, source_urls=unique(urls),
-        pdf_urls=unique([web_url((row.get("openAccessPdf") or {}).get("url"))]),
+        title=title, year=row.get("year"),
+        authors=authors, abstract=row.get("abstract") or None,
+        doi=doi, source_ids={"semantic_scholar": paper_id} if paper_id else {}, source_urls=unique(urls),
+        pdf_urls=pdf_urls,
         venues=[venue] if venue else [],
-        publication_status=["preprint_or_working_paper"] if preprint else ["publication_type:" + t for t in types] or ["unknown"],
+        publication_status=["preprint_or_working_paper"] if preprint else ["publication_type:" + str(t) for t in types] or ["unknown"],
     )
 
 
@@ -78,7 +110,7 @@ class Source:
                     raise ValueError("Missing title/year")
                 paper.provenance.append({"source": self.name, **event})
                 papers.append(paper)
-            except (KeyError, TypeError, ValueError, AttributeError):
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError):
                 invalid += 1
         self.log.append({"source": self.name, **event, "received": len(rows), "parsed": len(papers),
                          "invalid_records": invalid, "limit": self.limit,
@@ -115,14 +147,15 @@ class OpenAlex(Source):
             for row in payload["results"]:
                 if not isinstance(row, dict):
                     continue
-                ident = str(row.get("id", "")).rsplit("/", 1)[-1]
-                if "ssrn" in str(row.get("display_name", "")).casefold() and re.fullmatch(r"S\d+", ident):
-                    self.ssrn_source_ids.append(ident)
+                ident = str(row.get("id", "")).rstrip("/").rsplit("/", 1)[-1]
+                if "ssrn" in str(row.get("display_name", "")).casefold() and re.fullmatch(r"[sS]\d+", ident):
+                    self.ssrn_source_ids.append(ident.upper())
             self.log.append({"source": self.name, "kind": "ssrn_source_lookup", "source_ids": self.ssrn_source_ids})
         if not self.ssrn_source_ids:
             raise DiscoveryError("openalex: SSRN source not found; general discovery is still available.")
         # SSRN is a source constraint, not a term that must appear in an abstract.
         topical_query = re.sub(r"\bSSRN\b", "", query, flags=re.IGNORECASE).strip() or query
+        topical_query = " ".join(topical_query.split())
         return self.fetch({"search": topical_query,
                            "filter": self.years + ",locations.source.id:" + "|".join(self.ssrn_source_ids)},
                           {"kind": "ssrn_search", "query": topical_query})
@@ -132,7 +165,8 @@ class OpenAlex(Source):
         if not ident:
             return []
         if direction == "references":
-            ids = [v.rsplit("/", 1)[-1] for v in paper.referenced_ids[:self.limit]]
+            raw_ids = [str(v).rstrip("/").rsplit("/", 1)[-1] for v in paper.referenced_ids[:self.limit] if v]
+            ids = [v for v in raw_ids if re.fullmatch(r"[wW]\d+", v)]
             if not ids:
                 return []
             relation = "openalex:" + "|".join(ids)
@@ -160,6 +194,7 @@ class SemanticScholar(Source):
         ident = paper.source_ids.get(self.name)
         if not ident:
             return []
-        return self.fetch(f"/{quote(ident, safe='')}/{direction}", {"limit": self.limit},
+        return self.fetch(f"/{quote(ident, safe=':')}/{direction}", {"limit": self.limit},
                           {"kind": direction, "seed_id": ident, "round": 1},
                           "citingPaper" if direction == "citations" else "citedPaper")
+

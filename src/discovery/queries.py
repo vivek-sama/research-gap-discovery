@@ -1,4 +1,4 @@
-"""Generate and validate a small Gemini query plan from ordinary language."""
+"""Generate and validate search queries: Gemini AI (default) or explicit manual fallback."""
 
 import json
 import re
@@ -9,7 +9,37 @@ from .models import DiscoveryError
 PROMPT_VERSION = "discovery-queries-v1"
 
 
+class ManualQueries:
+    """Explicit fallback for user-specified search queries when Gemini is unavailable."""
+
+    provider = "manual"
+    model = "manual"
+    prompt_version = "manual"
+
+    def __init__(self, queries):
+        if not queries:
+            raise DiscoveryError("Manual query mode requires at least one search query.")
+        cleaned = []
+        for q in queries:
+            if not isinstance(q, str) or not 3 <= len(q.strip()) <= 240:
+                raise DiscoveryError(f"Each manual query must be a string between 3 and 240 characters: {q!r}")
+            norm = " ".join(q.split())
+            if norm.casefold() not in {existing.casefold() for existing in cleaned}:
+                cleaned.append(norm)
+        if not cleaned:
+            raise DiscoveryError("At least one valid manual query is required.")
+        if len(cleaned) > 10:
+            raise DiscoveryError("At most 10 manual queries are permitted per run.")
+        self.queries = cleaned
+
+    def generate(self, topic="", keywords=()):
+        return list(self.queries)
+
+
 class GeminiQueries:
+    provider = "gemini"
+    prompt_version = PROMPT_VERSION
+
     def __init__(self, transport, api_key, model, *, free_tier_confirmed=False):
         self.transport, self.api_key, self.model = transport, api_key, model
         self.free_tier_confirmed = free_tier_confirmed
