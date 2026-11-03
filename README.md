@@ -1,6 +1,6 @@
 # Research Gap Discovery Pipeline
 
-**Status:** Phase 1 discovery and Milestone 2 individual-paper processing implemented. Offline validation passes; live paper analysis and the four-paper benchmark still require approval/source material.
+**Status:** Discovery, individual-paper analysis, cross-paper synthesis, bounded counterevidence verification, separate research-opportunity scoring, human review, and local HTML/Excel exports are implemented. Real research accuracy still requires the original benchmark papers and independent human annotations.
 
 A Python research tool supporting an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
 
@@ -35,9 +35,10 @@ A Python research tool supporting an academic paper on **artificial intelligence
 - **src/discovery/** — academic search, direction classification and citation discovery.
 - **src/processing/** — PDF acquisition, manual import, local artifacts and processing commands.
 - **src/extraction/** — page-preserving PDF/text extraction.
-- **src/analysis/** — individual-paper analysis and quote validation; cross-paper analysis is deferred.
-- **src/verification/** — future gap re-search and classification.
-- **src/reporting/** — future HTML and Excel exports.
+- **src/analysis/** — individual-paper analysis, quote validation and cross-paper synthesis.
+- **src/verification/** — counterevidence searches, answering-study assessment and coverage-qualified classification.
+- **src/reporting/** — one consolidated local HTML report and optional single Excel workbook.
+- **src/research/** — orchestration, four separate scores, human review and reproducible run commands.
 - **tests/** — offline automated tests and synthetic PDF fixtures.
 - **data/** — local-only PDFs, caches, and database files (ignored by Git).
 - **reports/** — local generated HTML and Excel outputs (ignored by Git).
@@ -51,6 +52,18 @@ The repository is currently **private**. Do not commit API keys, full-text PDFs,
 See [project requirements](docs/project-requirements.md), [architecture](docs/architecture.md), [evaluation plan](docs/evaluation-plan.md), and [development plan](docs/development-plan.md).
 
 For commands and installation, see [Phase 1 discovery](docs/phase-1-discovery.md) and
-[Milestone 2 paper processing](docs/milestone-2-paper-processing.md). No OCR,
-cross-paper synthesis, literature-wide novelty verification, or final dashboard
-is implemented. Matching a quote to a page does not verify its interpretation.
+[Milestone 2 paper processing](docs/milestone-2-paper-processing.md). The
+[complete research workflow](docs/research-intelligence.md) explains synthesis,
+counterevidence, scoring, review and exports. Matching a quote to a page does not
+verify its interpretation. Literature searches are bounded and never establish
+global novelty. No OCR or hosted dashboard is required.
+
+An entirely offline, clearly labeled synthetic demonstration:
+
+```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) 'src'
+python -m research demo --excel
+```
+
+Open `reports/research-intelligence-demo/research-report.html` locally. The optional
+workbook is in the same folder; generated outputs and source PDFs stay ignored.

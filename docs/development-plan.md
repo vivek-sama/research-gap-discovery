@@ -35,5 +35,10 @@ PDF acquisition/manual import, page-preserving extraction, and structured
 individual-paper Gemini analysis with quote validation. Offline tests use
 synthetic PDFs and mocked APIs. The four benchmark PDFs and human annotations
 are still needed; no live paper analysis has been approved for this milestone.
-Cross-paper synthesis, gap verification, final rankings, and reporting remain
-future work. See `milestone-2-paper-processing.md` for the review handoff.
+The research-intelligence milestone now implements cross-paper synthesis,
+counterevidence searches, coverage-qualified verification, four separate scores,
+append-only human review, one HTML report and an optional workbook. See
+`research-intelligence.md` for the complete workflow. The original four-paper
+benchmark and independent human annotations remain prerequisites for measured
+research accuracy; the separate public-paper technical demonstration does not
+replace that benchmark.

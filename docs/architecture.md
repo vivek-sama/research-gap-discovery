@@ -1,9 +1,10 @@
 # Project architecture
 
-Discovery and individual-paper processing are implemented. The end-to-end flow
-below remains the target architecture; cross-paper synthesis, gap verification,
-and reporting are deferred. See [Milestone 2](milestone-2-paper-processing.md) for
-the implemented commands, records, bounds, and limitations.
+The end-to-end workflow is implemented with bounded discovery, individual-paper
+analysis, cross-paper synthesis, counterevidence verification, review and local
+exports. Research accuracy remains under evaluation. See the [complete workflow](research-intelligence.md)
+and the historical [Milestone 2](milestone-2-paper-processing.md) for commands,
+records, bounds and limitations.
 
 ## Data flow
 
@@ -82,3 +83,27 @@ First develop against the AI-in-venture-capital paper; modular boundaries are in
   stages. It processes one selected paper at a time and requires separate approval
   for PDF downloads and provider submission. Failure events preserve earlier
   successful artifacts; source content changes invalidate reuse.
+
+## Research intelligence boundaries
+
+- `analysis.synthesis` reconstructs a source-claim/evidence catalog from stored
+  analyses and rechecks quotations against the exact extraction version and PDF
+  content hash. Semantic synthesis uses structured records and source IDs, not
+  repeated entire PDFs. An offline fallback groups exact question text only.
+- `verification.engine` generates adversarial answering-study queries, reuses
+  OpenAlex/Semantic Scholar/SSRN discovery, retains partial search results, and
+  distinguishes metadata assessments from located full-text evidence. Search
+  failures and absence of hits never establish novelty. Every attempt is audited.
+- `research.ranking` implements a versioned ordinal rubric with four separate
+  scores; reviewer decisions/comments are append-only events. Rejected and
+  answered candidates remain stored while leaving the priority list.
+- `research.workflow` snapshots source metadata, model/method versions, candidates,
+  search coverage, verification, rankings, metrics and uncertainty in one run.
+  Regenerating reports does not repeat analysis or provider calls.
+- `reporting.html` escapes text and filters URLs into one standalone HTML file.
+  `reporting.excel` emits one simple OOXML workbook using the standard library,
+  with literal text cells (no formulas). No frontend, external assets or new
+  third-party dependency is introduced.
+- `RESEARCH_DATA_DIR` optionally selects a local directory without moving existing
+  data. SQLite online backup creates a consistent snapshot; OneDrive remains
+  file synchronization, not simultaneous database replication.
