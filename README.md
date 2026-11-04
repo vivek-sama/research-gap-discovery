@@ -47,9 +47,12 @@ authorized v1 request returned HTTP 200 but failed local validation; its receipt
 is spent and preserved. The [synthesis reliability guide](docs/synthesis-reliability.md)
 describes improved sanitized diagnostics and the compact v2 request. Check it
 offline with `python -m research.synthesis_reliability preflight --env-file .env
---confirm-free-tier-and-billing-disabled`. This command cannot make a live request;
-another research attempt requires separate authorization. Two internal Gemini
-attempts remain as of the November 4, 2026 audit.
+--confirm-free-tier-and-billing-disabled`. Preflight cannot make a live request.
+The v2 `run-once` command now supports separately authorized execution and produces
+JSON, standalone HTML and Excel; all four approval/key conditions in the guide are
+required. Regenerate validated v2 outputs offline with
+`python -m research.synthesis_reliability report`. No real v2 request has been run;
+two internal Gemini attempts remain as of the November 4, 2026 audit.
 
 **Reports → Open report** now opens a research-focused viewer inside the
 dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export

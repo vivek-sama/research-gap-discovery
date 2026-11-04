@@ -1,4 +1,4 @@
-# Synthesis reliability: offline preparation
+# Synthesis reliability: v2 execution and reporting
 
 The first four-paper v1 attempt returned HTTP 200 but failed local validation.
 Its original `data/automated-research/attempt.json` and `result.json` remain
@@ -124,31 +124,127 @@ attempt. The cap and model configuration are unchanged: exact
 `gemini-3.5-flash-lite`, default minimal thinking, no `thinkingBudget=0` or sampling
 overrides. No new dependencies were installed.
 
-The compact command exposes **preflight only**. It cannot execute a live retry.
-The existing live CLI remains v1 and remains blocked by its spent receipt. A future
-separately authorized v2 execution must use the inspected v2 key, explicit research
-content-sharing/free-tier confirmation, the original ledger, and a distinct
-immutable receipt under `data/synthesis-reliability/`. That future live CLI/report
-integration is not enabled in this preparation milestone. The common bounded
-transport, complete validation and cache path have been tested with v2 using mocked
-HTTP. Never delete the original receipt or use a broader command to bypass it.
+Preflight now reports `live_execution_supported: true` and `technically_ready:
+true` for the real benchmark, with an unused v2 receipt. `execution_enabled: false`
+means this preflight invocation cannot transmit anything and has not granted
+authorization. The v2 input key and request bytes above were reverified after
+execution/report integration; neither changed.
+
+## One separately authorized v2 request — not executed
+
+**Implementation and passing tests do not authorize a real request.** After
+reviewing the prepared input, the researcher must separately approve one v2
+Gemini 3.5 Flash-Lite request, sharing the four papers' structured material with
+Google, and independently reconfirm free-tier access with billing disabled.
+
+Only after that authorization, from the repository root, use the environment
+setup above and this exact command:
+
+```powershell
+& $researchPython -m research.synthesis_reliability run-once `
+  --env-file .env `
+  --approve-gemini-3-5-flash-lite-v2-research `
+  --authorize-benchmark-content-sharing `
+  --confirm-free-tier-and-billing-disabled `
+  --input-key d45c46421b60753f8c254a4eac51f43e99ce2a64ae92b87d0890c209f1f5021c
+```
+
+The four approval/key conditions are mandatory before HTTP initialization. V1's
+approval flag cannot authorize v2. A changed key requires a fresh preflight and
+inspection. Live execution is restricted to the original benchmark workspace and
+manifest. Sources are rechecked immediately before the immutable intent receipt
+and durable ledger reservation. There is no model fallback or version switch.
+
+The original ledger remains `data/technical-evaluation/live-budget.json` with
+the existing limits. The new exclusive receipt is
+`data/synthesis-reliability/attempt.json`; a separate exclusive `result.json`
+records sanitized diagnostics, counts and output paths. Both block another
+`run-once`, including after failure. The v1 and model-test receipts are untouched.
+Never remove or rename receipts, reset counters, or change commands to bypass them.
+One transmitted request would move the internal count from 16/18 to 17/18, leaving
+one. Maximum one HTTP attempt, no retries, redirects, fallback, paid access,
+metadata/discovery calls or PDF downloads. Precondition failures transmit nothing;
+once the attempt is reserved, a provider or validation failure spends it.
+
+## Successful outputs and offline regeneration
+
+Only a fully validated response enters the immutable v2 cache. Compact references
+are expanded to original paper/claim/evidence IDs. The structured result preserves
+both the provider's compact response and expanded synthesis, the complete source
+catalog, reversible alias map, source warnings and pending review status.
+
+Each successful run creates a fresh directory under
+`reports/automated-research/v2-<unique-id>/` containing:
+
+- `exploratory-result.json`
+- `exploratory-report.html`
+- `exploratory-workbook.xlsx`
+
+V2 generates Excel by default; no additional export flag is necessary. Reports
+display **AI-assisted exploratory research — pending researcher review and
+literature verification.** They include all four paper assessments, relationships,
+opportunities, established/unanswered statements, source evidence, methodology,
+data needs, feasibility, counterevidence, limitations and proposed verification
+queries. HTML passage links resolve to original evidence with paper identity and
+physical PDF pages. The workbook contains readable opportunity columns and source
+evidence/claims/alias sheets. No empty v1-only theme/overlap sections are fabricated.
+V1 exports continue to use the v1 validator and layout; unknown versions fail.
+
+After a successful response has been cached, regenerate all three files offline:
+
+```powershell
+& $researchPython -m research.synthesis_reliability report
+```
+
+This requires no API key, authorization flags or ledger reservation. It revalidates
+current original sources and the cached response before producing a new directory.
+It does not initialize HTTP access. The cache is bound to v2's request identity,
+contract version and original source-catalog digest. Missing, corrupt, v1 or
+incompatible records fail without an automatic replacement request. No validated
+real v2 cache exists yet, so the command currently stops on the real workspace.
+
+If report writing fails after successful synthesis, the validated cache remains,
+and the one-shot outcome records `report_failed` and recovery guidance. Correct
+local storage access and use `report`; **do not repeat `run-once`**. A process
+interruption can leave a partial report directory or an intent-only receipt. Keep
+those records and inspect the cache/ledger; no automatic repeat is safe. Historical
+reports and immutable attempt outcomes are never overwritten by regeneration.
 
 ## Validation and next decision
 
-All **350 Python tests** pass, including 16 new reliability tests. Tests use synthetic
+All **370 Python tests** pass, preserving the prior 350 and adding 20 v2 execution
+tests. Tests use synthetic
 PDFs, temporary databases/ledgers and mocked HTTP; sockets are blocked. They cover
 HTTP 200, truncation, malformed JSON, schema paths, invalid references/relationships,
 duplicate questions, valid concise three/five-opportunity responses, numeric usage
 metadata, immutable failed attempts, no retries, lossless aliases, cache validation,
 version isolation, no academic approvals and persisted sanitized failure records.
+New integration tests cover preflight through one mocked request, alias expansion,
+cache, HTML and Excel; three, five, one and zero opportunities; no second request
+after success/failure; blocked/missing candidates; HTTP 503; each authorization gate;
+ledger exhaustion; unchanged old receipts; report regeneration without credentials
+or HTTP initialization; corrupt/incompatible caches; and recovery after export failure.
+Guarded live-command tests use explicitly synthetic titles/PDF text with real-shaped
+publication metadata in temporary stores. Their HTTP calls are always mocked.
 The real-source offline preflight additionally blocked both sockets and provider
-transport. All 551 pre-existing protected local files were checked byte-for-byte
+transport and HTTP opener construction. All 554 pre-existing protected local files were checked byte-for-byte
 unchanged, including credentials, PDFs, databases, reviews, prior reports, checkpoints,
 ledger and original receipts. Private audit records stay under ignored
-`data/synthesis-reliability/`.
+`data/synthesis-v2-execution/`. A separate clearly labeled synthetic mocked HTML,
+JSON and Excel example is listed in `data/synthesis-v2-execution/mocked-export.json`;
+it contains software-test interpretations, not actual academic findings.
+
+To rerun the complete regression suite:
+
+```powershell
+& $researchPython -m unittest discover -s tests -v
+```
 
 The revised request is prepared for review before a separately authorized live
-attempt. Its reduced overhead is measured; real model reliability and scientific
-quality remain untested. No new research findings or report were generated. The
+attempt. Execution, validation and both report formats work with mocked responses;
+real model reliability, output fit and scientific quality remain untested. Original
+external ChatGPT drafts are not independent ground truth, partial extraction can
+omit context, and quotation matching does not validate interpretation or novelty.
+No new real research findings or real research report were generated. The
 frontend was unchanged, so frontend/browser suites were not rerun for this backend
 milestone. The remaining internal allowance is **two Gemini attempts**, unchanged.

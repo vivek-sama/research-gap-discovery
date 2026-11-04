@@ -13,6 +13,7 @@ from urllib.request import build_opener
 from uuid import uuid4
 
 from analysis import exploratory as legacy_contract
+from analysis import exploratory_compact as compact_contract
 from analysis.exploratory import ValidationIssue, check_schema
 from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
 
@@ -32,6 +33,14 @@ ROOT = Path(__file__).resolve().parents[2]
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 MAX_OUTPUT_TOKENS = 8192
 MAX_REQUEST_BYTES = 180_000
+
+
+def storage_directory(root, contract):
+    if contract is legacy_contract:
+        return root / "data/automated-research"
+    if contract is compact_contract:
+        return root / "data/synthesis-reliability"
+    raise ProcessingError("Only the original v1 and compact v2 synthesis contracts are supported.")
 
 
 def strict_json(text):
@@ -139,6 +148,11 @@ class ValidatedCache:
         except ProcessingError:
             raise failed(self.diagnostics, "invalid_cache_json", "$") from None
         parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
+        if self.contract is compact_contract:
+            expected = compact_contract.request_catalog(self.catalog)["source_catalog_sha256"]
+            if (response.get("requestVersion") != self.contract.VERSION or response.get("requestKey") != key
+                    or response.get("sourceCatalogSha256") != expected):
+                raise failed(self.diagnostics, "cache_identity_mismatch", "$")
         return response
 
     def cache(self, key, response):
@@ -149,6 +163,9 @@ class ValidatedCache:
         model = model if isinstance(model, str) and re.fullmatch(r"gemini-[\w.\-]{1,100}", model, re.ASCII) else None
         canonical = {"modelVersion": model, "candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps(value, ensure_ascii=False)}]}}]}
+        if self.contract is compact_contract:
+            canonical.update(requestVersion=self.contract.VERSION, requestKey=key,
+                sourceCatalogSha256=compact_contract.request_catalog(self.catalog)["source_catalog_sha256"])
         path = self.path(key)
         self.directory.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -236,7 +253,7 @@ def synthesize(catalog, transport, *, execution_mode):
     value = generate(JSONModel(transport, transport.api_key, MODEL, approved=True,
                               sharing_authorized=True, free_tier_confirmed=True), catalog, contract=transport.contract)
     validated = transport.contract.validate_synthesis(value, catalog)
-    return {"schema_version": 1, "version": transport.contract.VERSION, "status": STATUS, "label": LABEL,
+    result = {"schema_version": 1, "version": transport.contract.VERSION, "status": STATUS, "label": LABEL,
         "created_at": now(), "input_key": transport.input_key, "execution_mode": execution_mode,
         "synthetic": catalog["synthetic"], "requested_model": MODEL, "provider_reported_model": transport.provider_model,
         "researcher_approved": False, "human_review_status": "pending", "literature_verification_status": "not_performed",
@@ -245,6 +262,9 @@ def synthesize(catalog, transport, *, execution_mode):
             "Source quotation matching establishes location, not interpretation or author attribution.",
             "Suggested methodology and data access remain unverified. No literature verification search was performed.",
             "This result is excluded from trusted synthesis and approval workflows.", *catalog["warnings"]]}
+    if transport.contract is compact_contract:
+        result["source_aliases"] = compact_contract.aliases(catalog)
+    return result
 
 
 def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_contract):
@@ -261,7 +281,7 @@ def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_con
         raise ProcessingError("The complete request exceeds its bound; nothing was truncated.")
     ledger = AttemptLedger(root / "data/technical-evaluation/live-budget.json", LIMITS)
     before = ledger.snapshot()
-    directory = root / "data" / ("automated-research" if contract.VERSION == VERSION else "synthesis-reliability")
+    directory = storage_directory(root, contract)
     receipt = directory / "attempt.json"
     if receipt.exists() or receipt.with_name("result.json").exists():
         raise ProcessingError("The separately authorized research attempt already has a receipt; no automatic repeat is allowed.")
@@ -291,14 +311,18 @@ def write_exclusive(path, value):
         json.dump(value, file, ensure_ascii=False, indent=2)
 
 
-def main(argv=None):
+def main(argv=None, *, contract=legacy_contract, root=None):
+    root = ROOT if root is None else Path(root)
+    directory = storage_directory(root, contract)
+    is_compact = contract is compact_contract
+    approval_flag = "--approve-gemini-3-5-flash-lite-v2-research" if is_compact else "--approve-gemini-3-5-flash-lite-research"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("preflight", "run-once", "report"))
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
-    parser.add_argument("--papers", type=Path, default=ROOT / "data/benchmark-papers.json")
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
+    parser.add_argument("--data-dir", type=Path, default=root / "data")
+    parser.add_argument("--papers", type=Path, default=root / "data/benchmark-papers.json")
+    parser.add_argument("--env-file", type=Path, default=root / ".env")
     parser.add_argument("--confirm-free-tier-and-billing-disabled", action="store_true")
-    parser.add_argument("--approve-gemini-3-5-flash-lite-research", action="store_true")
+    parser.add_argument(approval_flag, dest="approve_research", action="store_true")
     parser.add_argument("--authorize-benchmark-content-sharing", action="store_true")
     parser.add_argument("--input-key")
     parser.add_argument("--show-request", action="store_true", help="Print the prepared private request on offline preflight only; never credentials")
@@ -308,19 +332,31 @@ def main(argv=None):
     try:
         if args.command == "report":
             catalog = build_catalog(ReadOnlyStore(args.data_dir), read_document(args.papers))
-            cache = ValidatedCache(ROOT / "data/automated-research/cache", catalog)
-            transport = ExploratoryTransport(cache, catalog, "offline-cache-only", ROOT / "data/automated-research/attempt.json")
+            cache = ValidatedCache(directory / "cache", catalog, contract=contract)
+            transport = ExploratoryTransport(cache, catalog, "offline-cache-only", directory / "attempt.json", contract=contract)
             result = synthesize(catalog, transport, execution_mode="cached")
         else:
             if args.command == "run-once":
-                if not all((args.approve_gemini_3_5_flash_lite_research, args.authorize_benchmark_content_sharing,
+                if not all((args.approve_research, args.authorize_benchmark_content_sharing,
                             args.confirm_free_tier_and_billing_disabled, args.input_key)):
                     raise ProcessingError("Separate model-specific research approval, benchmark content-sharing authorization, independent billing/free-tier confirmation and the inspected input key are required.")
-                if args.data_dir.resolve() != (ROOT / "data").resolve() or args.papers.resolve() != (ROOT / "data/benchmark-papers.json").resolve():
+                if args.data_dir.resolve() != (root / "data").resolve() or args.papers.resolve() != (root / "data/benchmark-papers.json").resolve():
                     raise ProcessingError("The one-shot live test must use the original benchmark workspace and manifest.")
-            catalog, cache, ledger, receipt, report, wire = prepare(ROOT, args.data_dir, args.papers, args.env_file,
-                free_confirmed=args.confirm_free_tier_and_billing_disabled)
+            catalog, cache, ledger, receipt, report, wire = prepare(root, args.data_dir, args.papers, args.env_file,
+                free_confirmed=args.confirm_free_tier_and_billing_disabled, contract=contract)
             if args.command == "preflight":
+                if is_compact:
+                    report.update(status="prepared_offline_pending_separate_authorization", execution_enabled=False,
+                        live_execution_supported=True, technically_ready=(not catalog["synthetic"]
+                            and args.data_dir.resolve() == (root / "data").resolve()
+                            and args.papers.resolve() == (root / "data/benchmark-papers.json").resolve()),
+                        original_one_shot_receipt_present=(root / "data/automated-research/attempt.json").exists(),
+                        revised_receipt_available=not receipt.exists(),
+                        output_target_tokens=[2500, 4500], output_estimate_note=
+                            "Prompt target including JSON/references, not a measured or guaranteed provider output. The 8192 cap retains headroom; no token-count probe was made.",
+                        alias_counts={k: len(v) for k, v in compact_contract.aliases(catalog).items()},
+                        source_catalog_sha256=compact_contract.request_catalog(catalog)["source_catalog_sha256"],
+                        source_catalog_lossless=True)
                 if args.show_request:
                     report["proposed_request"] = wire
                 print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -331,9 +367,9 @@ def main(argv=None):
                 raise ProcessingError("The real research command does not accept a synthetic workspace.")
             def recheck():
                 current = build_catalog(ReadOnlyStore(args.data_dir), read_document(args.papers))
-                return digest(json.dumps(wire_body(request_body(current), FLASH_LITE_PROFILE)).encode())
+                return digest(json.dumps(wire_body(request_body(current, contract=contract), FLASH_LITE_PROFILE)).encode())
             transport = ExploratoryTransport(cache, catalog, os.environ["GEMINI_API_KEY"], receipt, ledger=ledger,
-                                             live=True, recheck=recheck)
+                                             live=True, recheck=recheck, contract=contract)
             try:
                 result = synthesize(catalog, transport, execution_mode="live")
             except (DiscoveryError, ProcessingError, OSError, ValueError, TypeError):
@@ -346,14 +382,31 @@ def main(argv=None):
                 ledger_after={k: after[k] for k in LIMITS}, remaining_gemini_attempts=LIMITS["gemini_attempts"] - after["gemini_attempts"])
             if "error_category" in result:
                 report["error_category"] = transport.diagnostics["validation_error_category"] or result["error_category"]
-            if transport.owns_receipt:
-                write_exclusive(receipt.with_name("result.json"), report)
             if result["status"] == "failed":
+                if transport.owns_receipt:
+                    write_exclusive(receipt.with_name("result.json"), report)
                 print(json.dumps(report, indent=2))
                 return 2
         from reporting.exploratory import export_result
-        output = ROOT / "reports/automated-research" / str(uuid4())
-        files = export_result(result, output, excel=args.excel)
+        output = root / "reports/automated-research" / (("v2-" if is_compact else "") + str(uuid4()))
+        try:
+            files = export_result(result, output, excel=args.excel or is_compact)
+        except (ProcessingError, OSError, ValueError, KeyError, TypeError):
+            # A valid cache can be exported later offline. Never repeat the provider call.
+            failure = {"status": "report_failed", "error_category": "local_report_export",
+                "synthesis_validated": True, "researcher_approved": False,
+                "http_attempts": transport.requests, "cache_hit": transport.cache_hits > 0,
+                "recovery": "Use the offline report command after fixing local output storage; do not repeat run-once."}
+            if args.command == "run-once":
+                report.update(failure)
+                if transport.owns_receipt:
+                    write_exclusive(receipt.with_name("result.json"), report)
+            print(json.dumps(failure, indent=2))
+            return 2
+        if args.command == "run-once":
+            report.update(synthesis_validated=True, reports_generated=True, files=files)
+            if transport.owns_receipt:
+                write_exclusive(receipt.with_name("result.json"), report)
         print(json.dumps({"status": result["status"], "execution_mode": result["execution_mode"],
                           "http_attempts": transport.requests, "cache_hit": transport.cache_hits > 0,
                           "researcher_approved": False, "files": files,
@@ -362,7 +415,8 @@ def main(argv=None):
     except (ProcessingError, DiscoveryError) as exc:
         print(json.dumps({"status": "stopped", "error": str(exc),
                           "live_request_executed": bool(transport and transport.requests),
-                          "http_attempts": transport.requests if transport else 0}))
+                          "http_attempts": transport.requests if transport else 0,
+                          "diagnostics": deepcopy(transport.diagnostics) if transport else None}))
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         print(json.dumps({"status": "stopped", "error": "Invalid local input or unavailable isolated storage. Inspect the receipt and ledger before any separately authorized continuation."}))
     return 2
