@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from analysis.review import REVIEW_VERSION, apply_review, draft_document, prepare_review
+from analysis.review import REVIEW_VERSION, apply_review, draft_document, prepare_review, review_source
 from analysis.status import latest_analysis, usable_analysis
 from processing.config import data_directory
 from processing.records import ProcessingError, ProcessingStore
@@ -47,8 +47,9 @@ def export_review_packet(store, paper_ids, output, *, segment_chars=48000, sourc
             if not template.exists():
                 store.export(draft_document(bundle), template)
             store.export(bundle, output / (ident + "-source.json"))
-            review_path = render_review_interface(bundle, document, output / (ident + "-review.html"))
-            links.append({"paper_id": ident, "review_html": str(review_path), "draft_template": str(template),
+            review_path = (None if bundle.get("status") == "external_draft" else
+                           render_review_interface(bundle, document, output / (ident + "-review.html")))
+            links.append({"paper_id": ident, "review_html": str(review_path) if review_path else None, "draft_template": str(template),
                           "provisional_questions": sum(c["role"] == "gaps" for c in bundle["claims"]),
                           "saved_segments": bundle["saved_segments"]})
         else:
@@ -59,19 +60,29 @@ def export_review_packet(store, paper_ids, output, *, segment_chars=48000, sourc
             analyses.append(existing)
     discovery = {"papers": [b["paper"] for b in bundles], "counts": {"raw_hits": len(bundles)},
                  "coverage_note": "Offline review of previously acquired papers, not a new literature search."}
-    run = build_run("Offline researcher review of saved paper segments", store, analyses, discovery=discovery, max_verify=0)
-    run["segment_reviews"] = bundles
+    has_external = any(b.get("status") == "external_draft" for b in bundles)
+    topic = "Offline researcher review of external ChatGPT-assisted drafts" if has_external else "Offline researcher review of saved paper segments"
+    run = build_run(topic, store, analyses, discovery=discovery, max_verify=0)
+    run["segment_reviews"] = [b for b in bundles if b.get("status") != "external_draft"]
+    run["external_reviews"] = [b for b in bundles if b.get("status") == "external_draft"]
     run["segment_review_revisions"] = list(revisions.values())
     run["api_usage"] = {"gemini_requests": 0, "metadata_requests": 0, "pdf_requests": 0}
-    run["metrics"]["provisional_segment_questions"] = sum(v["provisional_questions"] for v in links)
+    run["metrics"]["provisional_segment_questions"] = sum(c["role"] == "gaps" for b in run["segment_reviews"] for c in b["claims"])
+    run["metrics"]["provisional_external_questions"] = sum(c["role"] == "gaps" for b in run["external_reviews"] for c in b["claims"])
     store.update_run(run)
     store.export(run, output / "review-run.json")
-    report = render_combined_segment_report(bundles, output / "research-report.html", revisions)
+    if run["external_reviews"]:
+        from reporting.research_report import report_document, standalone_html
+        report = output / "research-report.html"
+        report.write_text(standalone_html(report_document(run)), encoding="utf-8")
+    else:
+        report = render_combined_segment_report(bundles, output / "research-report.html", revisions)
     workbook = export_workbook(run, output / "research-workbook.xlsx") if excel else None
     index = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Offline paper review</title><h1>Offline paper review</h1><p>Nothing has been automatically approved. No API calls are required.</p><ul>'
     for bundle, link in zip(bundles, links):
         filename = Path(link["review_html"]).name if link["review_html"] else "research-report.html"
-        index += f'<li><a href="{h(filename)}">{h(bundle["paper"]["title"])}</a> — {link["provisional_questions"]} provisional question formulations, {link["saved_segments"]} saved segments.</li>'
+        source_label = "external ChatGPT-assisted draft" if bundle.get("status") == "external_draft" else f'{link["saved_segments"]} saved segments'
+        index += f'<li><a href="{h(filename)}">{h(bundle["paper"]["title"])}</a> — {link["provisional_questions"]} provisional question formulations, {h(source_label)}.</li>'
     index += '</ul><p><a href="research-report.html">Consolidated technical report</a></p></html>'
     (output / "index.html").write_text(index, encoding="utf-8")
     return {"index": str(output / "index.html"), "report": str(report), "excel": str(workbook) if workbook else None,
@@ -116,8 +127,8 @@ def main(argv=None):
             document = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
             applied = apply_review(store, document, approve=args.approve_review)
             paper_ids = [document["paper_id"]]
-            source = store.get("segment_review_source", document["paper_id"], REVIEW_VERSION, document["review_source_id"])
-            size, version = source["segment_chars"], source["source_checkpoint_version"]
+            source = review_source(store, document["paper_id"], document["review_source_id"])
+            size, version = source.get("segment_chars", 48000), source.get("source_checkpoint_version")
         else:
             if not 1000 <= args.segment_chars <= 96000:
                 raise ProcessingError("Segment size must match original analysis, between 1,000 and 96,000 characters.")

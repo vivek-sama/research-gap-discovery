@@ -11,7 +11,7 @@ import time
 from threading import Timer
 import webbrowser
 
-from processing.records import ProcessingError
+from processing.records import ProcessingError, paper_from_dict, paper_id
 from .server import LocalServer
 from .service import APIError, ResearchService
 
@@ -19,7 +19,10 @@ from .service import APIError, ResearchService
 def main(argv=None):
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Start the offline Research Gap Discovery dashboard on 127.0.0.1.")
-    parser.add_argument("--data-dir", type=Path, default=root / "data/technical-evaluation")
+    workspace = parser.add_mutually_exclusive_group()
+    workspace.add_argument("--data-dir", type=Path)
+    workspace.add_argument("--workspace", choices=("technical-evaluation", "benchmark"), default="technical-evaluation",
+                           help="Select a fixed local workspace at startup; browser requests cannot change paths")
     parser.add_argument("--reports-dir", type=Path, default=root / "reports")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--label", help="Friendly name of the selected existing data source")
@@ -37,7 +40,16 @@ def main(argv=None):
         frontend = root / "frontend"
         if not args.dev and not (frontend / "dist/index.html").is_file():
             raise APIError("Build the frontend first: npm.cmd --prefix frontend ci, then npm.cmd --prefix frontend run build.")
-        service = ResearchService(args.data_dir, args.reports_dir, synthetic=args.synthetic, label=args.label, segment_chars=args.segment_chars)
+        data_dir = args.data_dir or root / ("data" if args.workspace == "benchmark" else "data/technical-evaluation")
+        label = args.label or ("Four-paper benchmark · external ChatGPT drafts" if not args.data_dir and args.workspace == "benchmark" else None)
+        paper_ids = None
+        if not args.data_dir and args.workspace == "benchmark":
+            from analysis.external import read_document
+            manifest = read_document(root / "data/benchmark-papers.json")
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("papers"), list):
+                raise APIError("The benchmark paper manifest is invalid.")
+            paper_ids = [paper_id(paper_from_dict(p)) for p in manifest["papers"]]
+        service = ResearchService(data_dir, args.reports_dir, synthetic=args.synthetic, label=label, segment_chars=args.segment_chars, paper_ids=paper_ids)
         server = LocalServer(service, args.port, frontend / "dist", development=args.dev)
         url = server.origin
         if args.dev:

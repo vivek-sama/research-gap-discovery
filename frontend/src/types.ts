@@ -23,6 +23,9 @@ export interface ReviewDocument {
   items: ReviewItem[];
 }
 export interface Bundle {
+  provenance?: { kind: string; label: string };
+  original_external_record?: { human_review_notes?: string; publication_note?: string };
+  quarantined_claims?: (Claim & { reason: string; source_location: string })[];
   paper_id: string; paper: Paper; review_source_id?: string; claims: Claim[]; status: string;
   original_ai_analysis_status?: string; content_hash?: string; extraction_version?: string;
   extraction_quality?: Record<string, unknown>; warnings?: string[];
@@ -39,6 +42,7 @@ export interface ReviewResult {
   approved_analysis: { status: string; researcher_review?: { reviewer: string; approved_at: string } } | null;
 }
 export interface PaperSummary {
+  analysis_origin?: string | null;
   paper_id: string; paper: Paper; analysis_status: string; review_status: string;
   pdf_available: boolean; pdf_pages: number | null; saved_segments: number; expected_segments: number | null;
   question_count: number; awaiting_questions: number; approved_questions: number; error: string | null; source: Source;
@@ -73,7 +77,7 @@ export interface ReportDocument {
 }
 export interface Dashboard {
   source: Source;
-  counts: { papers_discovered: number; acquired_pdfs: number; papers_analyzed: number; papers_with_segments: number;
+  counts: { papers_discovered: number; acquired_pdfs: number; papers_analyzed: number; papers_with_segments: number; papers_with_external_drafts?: number;
     candidate_questions: number; awaiting_review: number; approved_questions: number; reviewed_papers: number };
   papers: PaperSummary[];
   activity: { paper_id: string; title: string; action: string; created_at: string; status: string }[];
@@ -87,6 +91,7 @@ export interface PageText {
   validation_status: string | null; warnings: string[]; extraction_version: string; pdf_url: string;
 }
 export interface Question extends ReviewItem {
+  analysis_origin?: string | null;
   paper_id: string; paper_title: string; relevance_category: string; researcher_approved: boolean; overlap: boolean;
   validation: { warnings: string[]; evidence: Evidence[] }[]; published_version?: boolean;
 }

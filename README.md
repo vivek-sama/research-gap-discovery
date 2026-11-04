@@ -34,6 +34,13 @@ The [dashboard guide](docs/research-dashboard.md) covers setup, review, evidence
 reports and troubleshooting. For frontend development, use the same launcher
 with `--dev`; it manages both the API and Vite so you start only one command.
 
+The four original benchmark papers and **external ChatGPT-assisted drafts** have
+a separate workspace. Open it with `.\start-dashboard.cmd --workspace benchmark`.
+External drafts remain provisional until explicit researcher approval; they are
+never labeled completed Gemini analyses. The [benchmark integration guide](docs/benchmark-integration.md)
+documents offline import, quotation quarantine, review and HTML/Excel exports.
+Use `--workspace technical-evaluation` to return to the preserved technical dataset.
+
 **Reports → Open report** now opens a research-focused viewer inside the
 dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export
 HTML** downloads a self-contained, printable report for sharing. Source hashes,

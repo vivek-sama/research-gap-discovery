@@ -9,6 +9,7 @@ STATUS = {"already_addressed": "Already addressed", "partially_addressed": "Part
           "supported_within_searched_literature": "Supported within searched literature", "uncertain": "Uncertain"}
 SCOPE = {"full_pdf_text": "Full PDF text analyzed; interpretation needs review", "partial_pdf_text": "Partial PDF text analyzed",
          "researcher_reviewed_segments": "Researcher-reviewed saved segments; separate approval provenance",
+         "researcher_reviewed_external_draft": "Human-reviewed external ChatGPT-assisted draft; literature verification pending",
          "abstract_only": "Abstract-only discovery; provisional", "metadata_only": "Metadata only"}
 
 
@@ -59,7 +60,7 @@ def render_report(run, path):
     candidates = {c["candidate_id"]: c for c in run["synthesis"]["candidates"]}
     priority = [r for r in run["rankings"] if r["priority_eligible"]][:5]
     count_labels = {"papers_discovered": "Paper records discovered", "unique_papers": "Unique paper records represented",
-                    "researcher_reviewed_papers": "Researcher-reviewed segment analyses (separate provenance)",
+                    "researcher_reviewed_papers": "Researcher-reviewed analyses (separate source provenance)",
                     "full_text_analyzed": "Full-PDF-text analyses", "partial_text_analyzed": "Partial-text analyses",
                     "abstract_only": "Abstract-only discovery records", "metadata_only": "Metadata-only records",
                     "candidate_gaps": "Candidate questions", "verification_searches_completed": "Verification search operations completed",

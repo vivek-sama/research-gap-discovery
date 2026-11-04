@@ -4,7 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
-from analysis.status import usable_analysis
+from analysis.status import EXTERNAL_REVIEWED_STATUS, usable_analysis
 from processing.records import ProcessingError, now, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, refs, text
 
@@ -30,12 +30,17 @@ def source_catalog(analyses, store):
         if not usable_analysis(analysis):
             continue
         ident = analysis["paper_id"]
+        if analysis.get("status") == EXTERNAL_REVIEWED_STATUS:
+            from analysis.external import external_source
+            source = external_source(store, ident, analysis.get("source_review_id"))
+            if not source or source["content_hash"] != analysis["content_hash"]:
+                raise ProcessingError("Approved external analysis no longer matches its immutable source.")
         if ident in papers:
             raise ProcessingError("Choose one analysis version per paper before synthesis.")
         papers[ident] = {"paper_id": ident, **analysis["paper"], "analysis_scope": analysis["analysis_scope"],
                          "content_hash": analysis["content_hash"], "analysis_id": analysis.get("analysis_id"),
                          "model": analysis.get("model"), "prompt_version": analysis.get("prompt_version")}
-        papers[ident].update(analysis_status=analysis["status"], researcher_review=analysis.get("researcher_review"),
+        papers[ident].update(analysis_status=analysis["status"], researcher_review=analysis.get("researcher_review"), provenance=analysis.get("provenance"),
                             original_ai_analysis_status=analysis.get("original_ai_analysis_status", "completed"))
         extraction = store.get("extraction", ident, version=analysis.get("extraction_version"), content_hash=analysis["content_hash"]) or {}
         pages = {p["page_number"]: p["text"] for p in extraction.get("pages", [])}

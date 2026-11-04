@@ -63,6 +63,22 @@ def export_workbook(run, path):
                          ["Methods", run["method_versions"]], ["Warnings", run["warnings"]]]}
     for p in run["papers"]:
         sheets["Papers"].append([p["paper_id"], p["title"], p.get("authors", []), p.get("year"), p.get("doi"), p.get("source_urls", []), p.get("publication_status", []), p.get("analysis_scope"), p.get("analysis_status"), p.get("original_ai_analysis_status"), p.get("researcher_review")])
+    external = run.get("external_reviews", [])
+    if external or any(a.get("provenance") for a in run["analyses"]):
+        sheets["External AI provenance"] = [["Paper ID", "AI assistance", "Human review", "Literature verification", "Original input digest"]]
+        approved = {a["paper_id"]: a for a in run["analyses"] if a.get("provenance")}
+        sources = {b["paper_id"]: b for b in external}
+        for ident in sorted(set(sources) | set(approved)):
+            source = sources.get(ident, approved.get(ident))
+            sheets["External AI provenance"].append([ident, source["provenance"], approved.get(ident, {}).get("researcher_review", "Pending; no approval"), "Pending; literature verification not performed", source["provenance"]["document_digest"]])
+        sheets["External draft claims"] = [["Paper ID", "Source claim ID", "Role", "Original interpretation", "Evidence validation", "State"]]
+        for bundle in external:
+            for claim in [*bundle["claims"], *bundle["quarantined_claims"]]:
+                sheets["External draft claims"].append([bundle["paper_id"], claim["claim_id"], claim["role"], claim["original"], claim["validated"], claim["review_status"]])
+        sheets["External review decisions"] = [["Paper ID", "Revision", "Reviewer", "Approved", "Timestamp", "Decisions"]]
+        for revision in run.get("segment_review_revisions", []):
+            if revision["paper_id"] in sources:
+                sheets["External review decisions"].append([revision["paper_id"], revision["revision_id"], revision["reviewer"], revision["approved"], revision["created_at"], revision["original_request"]])
     for a in run["analyses"]:
         for gap in a.get("gaps", []):
             sheets["Individual gaps"].append([a["paper_id"], gap["gap_id"], gap["question"], gap["kind"], gap["reason_unanswered"], gap["validation_status"], gap["evidence"], a["status"], gap.get("review_revision_id")])

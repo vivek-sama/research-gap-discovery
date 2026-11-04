@@ -13,7 +13,7 @@ from .evidence import FIELD_CLAIM, compact, validate_claim, validate_gap
 from .model_provenance import response_model
 from .paper import MAX_SEGMENTS, segments
 from .schema import validate_response
-from .status import REVIEWED_STATUS
+from .status import REVIEWED_STATUS, EXTERNAL_REVIEWED_STATUS
 from processing.records import ProcessingError, digest, now, stable_id
 
 
@@ -66,6 +66,10 @@ def duplicate_hints(claims):
 
 
 def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
+    from .external import external_source
+    external = external_source(store, ident)
+    if external and source_version is None:
+        return external
     if type(segment_chars) is not int or not 1000 <= segment_chars <= 96000:
         raise ProcessingError("Segment size must match the saved analysis and be between 1,000 and 96,000 characters.")
     acquired = store.get("acquisition", ident)
@@ -203,7 +207,7 @@ def apply_review(store, document, *, approve=False):
     if type(approve) is not bool or not isinstance(document, dict) or not isinstance(document.get("paper_id"), str):
         raise ProcessingError("Review document is invalid.")
     ident, source_id = document["paper_id"], document.get("review_source_id")
-    bundle = store.get("segment_review_source", ident, REVIEW_VERSION, source_id) if isinstance(source_id, str) else None
+    bundle = review_source(store, ident, source_id) if isinstance(source_id, str) else None
     if not bundle or bundle.get("review_source_id") != source_id:
         raise ProcessingError("Review does not match an original persisted source bundle.")
     extraction = _source_extraction(store, bundle)
@@ -290,6 +294,16 @@ def apply_review(store, document, *, approve=False):
         "literature_verification_status": "not_performed", "validation_status": "researcher_approved_quote_locations_rechecked",
         "warnings": ["Researcher-reviewed segment interpretations; not automatically completed AI full-paper consolidation.",
                      "Researcher approval does not establish literature novelty or independent benchmark accuracy."], "errors": []}
+    if bundle.get("provenance", {}).get("kind") == "external_chatgpt_draft":
+        analysis.update(status=EXTERNAL_REVIEWED_STATUS, analysis_scope="researcher_reviewed_external_draft",
+                        model="external ChatGPT assistance; model identity not independently verified",
+                        provenance=deepcopy(bundle["provenance"]),
+                        original_external_record=deepcopy(bundle["original_external_record"]),
+                        quarantined_claims=deepcopy(bundle["quarantined_claims"]),
+                        warnings=["Human-reviewed external ChatGPT-assisted draft; not Gemini or completed automated analysis.",
+                                  "Literature verification remains pending; researcher review does not establish novelty.",
+                                  *bundle["warnings"]])
+        analysis.pop("segment_coverage")
     for role, group in chosen.items():
         values = []
         for item in group:
@@ -306,4 +320,12 @@ def apply_review(store, document, *, approve=False):
     analysis["explicit_unanswered_questions"] = [g for g in analysis["gaps"] if g["kind"] == "explicit"]
     analysis["inferred_potential_questions"] = [g for g in analysis["gaps"] if g["kind"] == "inferred"]
     analysis = store.put("analysis_reviewed", ident, REVIEW_VERSION, revision_id, analysis)
-    return {"status": REVIEWED_STATUS, "revision": revision, "analysis": analysis}
+    return {"status": analysis["status"], "revision": revision, "analysis": analysis}
+
+
+def review_source(store, ident, source_id):
+    """Resolve explicit external lineage or legacy checkpoints through one gate."""
+    from .external import external_source
+    if source_id.startswith("external-review-"):
+        return external_source(store, ident, source_id)
+    return store.get("segment_review_source", ident, REVIEW_VERSION, source_id)

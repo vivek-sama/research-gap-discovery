@@ -41,6 +41,12 @@ can be selected at startup; the browser cannot request arbitrary local paths:
 .\start-dashboard.cmd --data-dir 'C:\path\to\saved-research' --label 'My research'
 ```
 
+For the original four papers, use `.\start-dashboard.cmd --workspace benchmark`.
+This selects `data/discovery.sqlite3` and restricts the library to
+`data/benchmark-papers.json`, preserving older discovery-only records. See the
+[benchmark integration guide](benchmark-integration.md) for external ChatGPT
+draft import, quotation quarantine and researcher approval.
+
 Synthetic data requires a separate directory and explicit `--synthetic` mode.
 Mixed real/synthetic paper stores are refused. No synthetic records are created
 automatically. Missing databases produce a startup error rather than an empty

@@ -85,7 +85,7 @@ class DashboardAPITests(unittest.TestCase):
     def test_actual_contract_counts_from_saved_synthetic_segments(self):
         status, value, _ = self.call("/api/dashboard")
         self.assertEqual(status, 200)
-        self.assertEqual(value["counts"], {"papers_discovered": 2, "acquired_pdfs": 2, "papers_analyzed": 0, "papers_with_segments": 1,
+        self.assertEqual(value["counts"], {"papers_discovered": 2, "acquired_pdfs": 2, "papers_analyzed": 0, "papers_with_segments": 1, "papers_with_external_drafts": 0,
             "candidate_questions": 5, "awaiting_review": 5, "approved_questions": 0, "reviewed_papers": 0})
         self.assertEqual(value["source"]["kind"], "synthetic")
 

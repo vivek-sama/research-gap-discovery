@@ -3,7 +3,7 @@
 import time
 
 from analysis.synthesis import SYNTHESIS_VERSION, synthesize
-from analysis.status import REVIEWED_STATUS, latest_analysis, usable_analysis
+from analysis.status import REVIEWED_STATUSES, latest_analysis, usable_analysis
 from discovery.models import DiscoveryError
 from processing.records import ProcessingError, now, paper_from_dict, paper_id
 from reporting.excel import export_workbook
@@ -26,7 +26,7 @@ def literature_records(discovery, analyses, verification):
     for analysis in analyses:
         if usable_analysis(analysis):
             records[analysis["paper_id"]].update(analysis_scope=analysis["analysis_scope"],
-                analysis_status=analysis["status"], researcher_review=analysis.get("researcher_review"),
+                analysis_status=analysis["status"], researcher_review=analysis.get("researcher_review"), provenance=analysis.get("provenance"),
                 original_ai_analysis_status=analysis.get("original_ai_analysis_status", "completed"),
                 extraction_status=analysis["extraction_status"], extraction_quality=analysis.get("extraction_quality", {}))
     return list(records.values())
@@ -80,7 +80,7 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
         "discovery_unique_reported": discovery.get("counts", {}).get("unique_in_year_range"),
         "full_text_analyzed": sum(a.get("status") == "analyzed" and a.get("analysis_scope") == "full_pdf_text" for a in all_analyses),
         "partial_text_analyzed": sum(a.get("status") == "analyzed" and a.get("analysis_scope") == "partial_pdf_text" for a in all_analyses),
-        "researcher_reviewed_papers": sum(a.get("status") == REVIEWED_STATUS and usable_analysis(a) for a in all_analyses),
+        "researcher_reviewed_papers": sum(a.get("status") in REVIEWED_STATUSES and usable_analysis(a) for a in all_analyses),
         "abstract_only": sum(p["analysis_scope"] == "abstract_only" for p in papers),
         "metadata_only": sum(p["analysis_scope"] == "metadata_only" for p in papers),
         "candidate_gaps": len(synthesis["candidates"]),

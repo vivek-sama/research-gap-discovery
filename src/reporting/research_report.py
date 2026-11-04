@@ -5,7 +5,7 @@ Reads a saved run, never invokes analysis, modifies a run or opens a database.
 
 from datetime import datetime
 
-from analysis.status import REVIEWED_STATUS, usable_analysis
+from analysis.status import REVIEWED_STATUSES, usable_analysis
 from processing.records import stable_id
 from .html import h, link
 
@@ -61,7 +61,7 @@ def _fields(value, prefix=""):
 def report_document(run, *, topic=None):
     """Project precisely this saved snapshot, including its saved review version."""
     papers = {p["paper_id"]: p for p in run.get("papers", [])}
-    bundles = {b["paper_id"]: b for b in run.get("segment_reviews", [])}
+    bundles = {b["paper_id"]: b for b in [*run.get("segment_reviews", []), *run.get("external_reviews", [])]}
     analyses = {a["paper_id"]: a for a in run.get("analyses", []) if usable_analysis(a)}
     revisions = {r["paper_id"]: r for r in run.get("segment_review_revisions", [])}
     entries, coverage, appendix = [], [], []
@@ -69,7 +69,7 @@ def report_document(run, *, topic=None):
     for ident, paper in papers.items():
         bundle, analysis, revision = bundles.get(ident, {}), analyses.get(ident), revisions.get(ident)
         claims = bundle.get("claims", [])
-        reviewed = bool(analysis and analysis["status"] == REVIEWED_STATUS)
+        reviewed = bool(analysis and analysis["status"] in REVIEWED_STATUSES)
         current_approval = bool(reviewed and revision and revision.get("approved") is True
                                 and revision.get("revision_id") == analysis["researcher_review"]["revision_id"])
         segments = bundle.get("original_segments", [])
@@ -80,11 +80,15 @@ def report_document(run, *, topic=None):
         pdf_recorded = bool(bundle.get("pdf_path") and bundle.get("content_hash")) or bool(analysis and analysis.get("full_text_available"))
         acquired += pdf_recorded
         status = "Researcher-reviewed segment interpretations" if reviewed else "Completed AI analysis · researcher review pending" if analysis else "Saved AI segments · review in progress" if claims else "Analysis not available"
+        external = bundle.get("provenance") or (analysis or {}).get("provenance")
+        if external:
+            status = "External ChatGPT-assisted draft · " + ("researcher reviewed" if reviewed else "human review pending")
         coverage.append({"paper_id": ident, "title": paper["title"], "authors": paper.get("authors", []), "year": paper.get("year"),
                          "doi": paper.get("doi"), "source_urls": paper.get("source_urls", []), "status": status,
                          "pdf_status": "Acquired PDF recorded" if pdf_recorded else "Acquired full text not recorded",
                          "saved_segments": len(segments), "approved": reviewed,
-                         "note": "The PDF is available, but this snapshot contains no saved findings or questions." if pdf_recorded and not claims and not analysis else
+                         "note": "External AI assistance; not completed Gemini analysis. Literature verification pending. " + " ".join(bundle.get("warnings", [])) if external else
+                                 "The PDF is available, but this snapshot contains no saved findings or questions." if pdf_recorded and not claims and not analysis else
                                  "Saved segments do not constitute completed AI full-paper consolidation." if segments and not analysis else
                                  "Researcher review and literature verification are separate from automatic analysis."})
         original_questions += sum(c["role"] == "gaps" for c in claims) if claims else len(analysis.get("gaps", [])) if analysis else 0
@@ -120,7 +124,8 @@ def report_document(run, *, topic=None):
                  "original_ai_completion_status": bundle.get("original_ai_analysis_status", "completed" if analysis and not reviewed else "not recorded"),
                  "source_review_id": bundle.get("review_source_id"), "extraction_diagnostics": bundle.get("extraction_quality", {}),
                  "researcher_review": (analysis or {}).get("researcher_review", {}),
-                 "model": (analysis or {}).get("model"), "prompt_version": (analysis or {}).get("prompt_version")}
+                 "model": (analysis or {}).get("model"), "prompt_version": (analysis or {}).get("prompt_version"),
+                 "external_ai_assistance": external, "quarantined_claims": bundle.get("quarantined_claims", [])}
         for s in segments:
             n = s["segment_number"]
             audit[f"segment_{n}"] = {k: s.get(k) for k in ("checkpoint_key", "checkpoint_version", "response_digest", "requested_model", "provider_reported_models", "extraction_version")}
@@ -142,12 +147,15 @@ def report_document(run, *, topic=None):
             "scores": [{"label": label, "value": rank.get("scores", {}).get(key, {}).get("value"),
                         "reason": rank.get("scores", {}).get(key, {}).get("reason", "Not assessed")} for key, label in SCORE_LABELS.items()],
             "papers": [papers[p]["title"] for p in c["source_paper_ids"] if p in papers], "evidence": _evidence(c.get("supporting_evidence", []))})
-    kind = "synthetic" if run.get("synthetic") else "research" if analyses or opportunities else "technical"
+    external_count = sum(bool(b.get("provenance")) for b in bundles.values())
+    kind = "synthetic" if run.get("synthetic") else "research" if analyses or opportunities or external_count else "technical"
     title = {"synthetic": "Synthetic research demonstration", "technical": "Research evidence · technical evaluation", "research": "Research evidence and opportunities"}[kind]
     state = "Researcher-reviewed interpretations available" if approved_q or any(f["approved"] for f in findings) else "Research review in progress"
     summary = [f"This saved snapshot covers {len(papers)} papers, with {acquired} acquired PDFs recorded.",
                f"{completed_ai} papers have a completed AI analysis; {segment_papers} have saved segment interpretations ({saved_segments} segments).",
                f"The source material records {original_questions} question formulations. {approved_q} questions have explicit researcher approval in this snapshot."]
+    if external_count:
+        summary.append(f"{external_count} papers include external ChatGPT-assisted drafts. These are not completed Gemini analyses; approval and literature verification are separate checks.")
     if not approved_q and not any(f["approved"] for f in findings):
         summary.append("No final researcher-approved conclusions are available. The interpretations below are material for review.")
     try:

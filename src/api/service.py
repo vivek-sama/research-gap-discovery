@@ -12,7 +12,7 @@ from uuid import uuid4
 from analysis.evidence import compact, validate_evidence
 from analysis.review import REVIEW_VERSION, apply_review, artifact_rows, draft_document, prepare_review
 from analysis.schema import validate_response
-from analysis.status import REVIEWED_STATUS, latest_analysis, usable_analysis
+from analysis.status import REVIEWED_STATUSES, latest_analysis, usable_analysis
 from processing.records import ProcessingError, ProcessingStore, digest, paper_from_dict, paper_id, stable_id
 from research.segment_review import export_review_packet
 from reporting.excel import export_workbook
@@ -37,7 +37,7 @@ def is_synthetic(paper):
 class ResearchService:
     """One selected data directory; browsers never choose a filesystem path."""
 
-    def __init__(self, data_dir, reports_dir, *, synthetic=False, label=None, segment_chars=48000):
+    def __init__(self, data_dir, reports_dir, *, synthetic=False, label=None, segment_chars=48000, paper_ids=None):
         self.data_dir = Path(data_dir).resolve()
         if not (self.data_dir / "discovery.sqlite3").is_file():
             raise APIError("No saved research database was found. Select an existing data directory at startup.", 404)
@@ -45,7 +45,12 @@ class ResearchService:
         self.reports_dir = Path(reports_dir).resolve()
         self.synthetic = synthetic
         self.segment_chars = segment_chars
-        self.source_id = "source-" + stable_id(str(self.data_dir), synthetic)
+        if paper_ids is not None and (not isinstance(paper_ids, list) or not 1 <= len(paper_ids) <= 50
+                or any(not isinstance(p, str) or not re.fullmatch(r"paper-[a-f0-9]{32}", p) for p in paper_ids)
+                or len(set(paper_ids)) != len(paper_ids)):
+            raise APIError("Workspace selection requires unique stable paper IDs from a bounded manifest.")
+        self.paper_ids = frozenset(paper_ids) if paper_ids is not None else None
+        self.source_id = "source-" + (stable_id(str(self.data_dir), synthetic, sorted(self.paper_ids)) if self.paper_ids else stable_id(str(self.data_dir), synthetic))
         self.label = label or ("Synthetic demonstration" if synthetic else self.data_dir.name.replace("-", " ").title())
         self.lock = RLock()
         self._report_files = {}
@@ -68,6 +73,10 @@ class ResearchService:
             for value in self.store.list_artifacts(kind):
                 if isinstance(value.get("paper"), dict):
                     records[value["paper_id"]] = value["paper"]
+        if self.paper_ids is not None:
+            records = {ident: value for ident, value in records.items() if ident in self.paper_ids}
+            if set(records) != self.paper_ids:
+                raise APIError("Some selected workspace papers have no stored metadata. Check the benchmark import.")
         if any(is_synthetic(p) != self.synthetic for p in records.values()):
             raise APIError("This data source mixes real and synthetic records or has the wrong source mode. Start a separate synthetic workspace with --synthetic.")
         return records
@@ -139,13 +148,13 @@ class ResearchService:
         bundle = result["bundle"] if result else {}
         claims = bundle.get("claims", [])
         gaps = [c for c in claims if c["role"] == "gaps"]
-        reviewed = bool(analysis and analysis["status"] == REVIEWED_STATUS)
+        reviewed = bool(analysis and analysis["status"] in REVIEWED_STATUSES)
         approved_ids = {cid for g in (analysis.get("gaps", []) if reviewed else []) for cid in g.get("source_claim_ids", [])}
         final_revision = self.store.get("segment_review_draft", ident, REVIEW_VERSION,
                                        analysis["researcher_review"]["revision_id"]) if reviewed else None
         rejected_ids = {cid for i in (final_revision.get("items", []) if final_revision else []) if i["decision"] == "reject" for cid in i["source_claim_ids"]}
         awaiting = sum(c["claim_id"] not in approved_ids | rejected_ids for c in gaps)
-        status = "attention_required" if error else "researcher_reviewed" if reviewed else "analyzed" if analysis else "segments_saved" if claims else "no_analysis"
+        status = "attention_required" if error else "researcher_reviewed" if reviewed else "analyzed" if analysis else "external_draft" if bundle.get("status") == "external_draft" else "segments_saved" if claims else "no_analysis"
         pdf_available = False
         if acquired:
             try:
@@ -155,7 +164,7 @@ class ResearchService:
                 pass
         return {"paper_id": ident, "paper": metadata, "analysis_status": status, "review_status": "reviewed" if reviewed else "draft" if result and result["revision_id"] else "awaiting_review" if gaps else "not_started",
                 "pdf_available": pdf_available, "pdf_pages": len(extraction.get("pages", [])) if extraction else None,
-                "saved_segments": bundle.get("saved_segments", 0), "expected_segments": bundle.get("expected_segments"),
+                "analysis_origin": bundle.get("provenance", {}).get("label"), "saved_segments": bundle.get("saved_segments", 0), "expected_segments": bundle.get("expected_segments"),
                 "question_count": len(gaps), "awaiting_questions": awaiting, "approved_questions": len(analysis.get("gaps", [])) if reviewed else 0,
                 "error": error, "source": self.source, "review": result}
 
@@ -186,6 +195,7 @@ class ResearchService:
         return {"source": self.source, "counts": {"papers_discovered": len(papers), "acquired_pdfs": sum(p["pdf_available"] for p in papers),
                 "papers_analyzed": sum(p["analysis_status"] in {"analyzed", "researcher_reviewed"} for p in papers),
                 "papers_with_segments": sum(p["saved_segments"] > 0 for p in papers),
+                "papers_with_external_drafts": sum(bool(p.get("analysis_origin")) for p in papers),
                 "candidate_questions": sum(p["question_count"] for p in papers), "awaiting_review": sum(p["awaiting_questions"] for p in papers),
                 "approved_questions": sum(p["approved_questions"] for p in papers), "reviewed_papers": sum(p["review_status"] == "reviewed" for p in papers)},
                 "papers": papers, "activity": activity, "latest_report": reports[0] if reports else None}
@@ -202,11 +212,12 @@ class ResearchService:
                 sources = [c for c in result["bundle"]["claims"] if c["claim_id"] in item["source_claim_ids"]]
                 approved = bool(result["finalized"] and item["decision"] == "select" and item["approved"])
                 questions.append({**item, "paper_id": summary["paper_id"], "paper_title": summary["paper"]["title"],
+                    "analysis_origin": result["bundle"].get("provenance", {}).get("label"),
                     "relevance_category": summary["paper"].get("relevance_category", "unclassified"),
                     "researcher_approved": approved, "overlap": any(set(h["claim_ids"]) & set(item["source_claim_ids"]) for h in result["bundle"]["duplicate_hints"]),
                     "validation": [c["validated"] for c in sources]})
             published = result["approved_analysis"]
-            if published and published["status"] == REVIEWED_STATUS and not result["finalized"]:
+            if published and published["status"] in REVIEWED_STATUSES and not result["finalized"]:
                 # A later draft does not revoke or hide the published review.
                 # Show its approved questions as a separately labeled version.
                 for gap in published.get("gaps", []):
@@ -214,7 +225,8 @@ class ResearchService:
                         "proposed": {k: gap[k] for k in ("question", "kind", "reason_unanswered", "evidence")},
                         "comment": gap.get("review_notes", ""), "paper_id": summary["paper_id"], "paper_title": summary["paper"]["title"],
                         "relevance_category": summary["paper"].get("relevance_category", "unclassified"),
-                        "researcher_approved": True, "published_version": True, "overlap": False, "validation": [gap]})
+                        "researcher_approved": True, "published_version": True, "overlap": False, "validation": [gap],
+                        "analysis_origin": published.get("provenance", {}).get("label")})
         return {"source": self.source, "questions": questions}
 
     def history(self, ident):
@@ -290,7 +302,7 @@ class ResearchService:
         for (raw,) in rows:
             value = json.loads(raw)
             papers = value.get("papers", [])
-            versions = [*value.get("analyses", []), *value.get("segment_reviews", [])]
+            versions = [*value.get("analyses", []), *value.get("segment_reviews", []), *value.get("external_reviews", [])]
             compatible = all(v.get("paper_id") in known and v.get("content_hash") ==
                              (self.store.get("acquisition", v["paper_id"]) or {}).get("content_hash") for v in versions)
             if (value.get("synthetic") is self.synthetic and papers and compatible
@@ -375,7 +387,8 @@ class ResearchService:
         if type(body["excel"]) is not bool:
             raise APIError("The Excel export setting must be true or false.")
         with self.lock:
-            acquired = [a["paper_id"] for a in self.store.list_artifacts("acquisition")]
+            known = self.metadata()
+            acquired = [a["paper_id"] for a in self.store.list_artifacts("acquisition") if a["paper_id"] in known]
             if not acquired:
                 raise APIError("No acquired papers are available to include in a segment review report.")
             directory = self.reports_dir / "dashboard" / self.source_id / str(uuid4())

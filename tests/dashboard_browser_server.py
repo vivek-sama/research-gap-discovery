@@ -14,6 +14,8 @@ from api.server import Handler, LocalServer
 from api.service import ResearchService
 from processing.records import ProcessingStore
 from dashboard_fixtures import populate_dashboard
+from external_fixtures import external_fixture
+from analysis.external import persist_import
 
 
 class FixtureHandler(Handler):
@@ -24,8 +26,8 @@ class FixtureHandler(Handler):
             # never reset a research database or expose this in the local API.
             assert self.server.service.source["kind"] == "synthetic"
             assert self.server.service.source["label"] == "Synthetic browser fixture"
-            self._body()
-            self.server.service = fixture_service(self.server.fixture_root / str(uuid4()))
+            body = self._body()
+            self.server.service = fixture_service(self.server.fixture_root / str(uuid4()), external=body.get("external") is True)
             self._json(200, {"reset": True})
             return
         if self.path == "/__fixture_shutdown" and self.command == "POST":
@@ -36,9 +38,14 @@ class FixtureHandler(Handler):
         return super()._route()
 
 
-def fixture_service(root):
+def fixture_service(root, *, external=False):
     store = ProcessingStore(root / "data/discovery.sqlite3", root / "data")
-    populate_dashboard(store)
+    if external:
+        document, manifest = external_fixture(store)
+        document["papers"]["3"]["analysis"]["limitations"][0]["evidence"][0]["quote"] = "Synthetic mismatched quotation"
+        persist_import(store, document, manifest, quarantine_invalid=True)
+    else:
+        populate_dashboard(store)
     return ResearchService(store.data_dir, root / "reports", synthetic=True, label="Synthetic browser fixture", segment_chars=1000)
 
 
