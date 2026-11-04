@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from analysis import exploratory as legacy_contract, exploratory_compact as compact_contract
+from analysis import exploratory_claims as claims_contract
 from analysis.exploratory import LABEL, STATUS
 from processing.records import ProcessingError
 from reporting.excel import write_workbook
@@ -11,7 +12,7 @@ from reporting.html import h, link
 
 
 def validate_result(result):
-    contracts = {legacy_contract.VERSION: legacy_contract, compact_contract.VERSION: compact_contract}
+    contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract)}
     contract = contracts.get(result.get("version"))
     if contract is None:
         raise ProcessingError("Unsupported exploratory report version; no contract fallback is allowed.")
@@ -21,8 +22,10 @@ def validate_result(result):
             or result.get("execution_mode") not in {"live", "mocked", "cached"}
             or contract.validate_synthesis(result["model_response"], result["source_catalog"]) != result["synthesis"]):
         raise ProcessingError("Exploratory exports require a validated provisional result with preserved model response.")
-    if contract is compact_contract and result.get("source_aliases") != compact_contract.aliases(result["source_catalog"]):
+    if contract in (compact_contract, claims_contract) and result.get("source_aliases") != contract.aliases(result["source_catalog"]):
         raise ProcessingError("Compact report aliases must match the immutable source catalog.")
+    if contract is claims_contract and result.get("citation_attachment") != claims_contract.CITATION_ORIGIN:
+        raise ProcessingError("V3 reports require deterministic source citation provenance.")
     return contract
 
 
@@ -32,7 +35,8 @@ def html_report(result):
     papers, evidence = catalog["papers"], catalog["evidence"]
     def statement(value):
         refs = " · ".join(f'<a href="#{h(eid)}">{h(papers[evidence[eid]["paper_id"]]["title"])} — PDF p. {evidence[eid]["page_number"]}</a>' for eid in value["evidence_ids"])
-        return f'<p>{h(value["text"])}</p><p class="small">{refs}</p><details><summary>Original claim references</summary><p>{h(", ".join(value["claim_ids"]))}</p></details>'
+        provenance = '<p class="small">Citations attached deterministically from validated source claims; interpretation still requires review.</p>' if value.get("citation_origin") == claims_contract.CITATION_ORIGIN else ''
+        return f'<p>{h(value["text"])}</p><p class="small">{refs}</p>{provenance}<details><summary>Original claim references</summary><p>{h(", ".join(value["claim_ids"]))}</p></details>'
     def bullets(values):
         return '<ul>' + ''.join(f'<li>{h(v)}</li>' for v in values) + '</ul>' if values else '<p>None recorded. This does not establish absence of evidence.</p>'
     comparisons = ''
@@ -41,7 +45,7 @@ def html_report(result):
         comparisons += f'<article><h3>{h(paper["title"])}</h3><p>{h(", ".join(paper["authors"]))} · {h(paper["year"])}</p>'
         comparisons += f'<p>{link("https://doi.org/" + paper["doi"], "DOI " + paper["doi"]) if paper.get("doi") else "No DOI recorded"}</p>'
         comparisons += f'<p><strong>External ChatGPT-assisted draft</strong> · Extraction: {h(paper["extraction_status"])} · {paper["physical_pdf_pages"]} physical PDF pages · {paper["quarantined_claim_count"]} quarantined claims excluded.</p>'
-        fields = (("assessment", "Provisional assessment: findings, methods and limitations"),) if contract is compact_contract else (
+        fields = (("assessment", "Provisional assessment: findings, methods and limitations"),) if contract is not legacy_contract else (
             ("summary", "Provisional findings"), ("methods_and_data", "Methods and data"), ("ai_approach", "AI approach"), ("limitations", "Limitations"))
         for field, label in fields:
             comparisons += f'<h4>{label}</h4>{statement(comparison[field])}'
@@ -65,6 +69,7 @@ def html_report(result):
         "input_key": result["input_key"], "version": result["version"], "execution_mode": result["execution_mode"],
         "http_attempts_in_generation": result["http_attempts"], "cache_hit": result["cache_hit"],
         "diagnostics": result.get("diagnostics"), "source_aliases": result.get("source_aliases"),
+        "citation_attachment": result.get("citation_attachment"),
         "source_provenance": {p: {k: v[k] for k in ("content_hash", "extraction_version", "source_review_id", "provenance")} for p, v in papers.items()}}, ensure_ascii=False, indent=2)
     # V2 does not ask for these repeated sections; absence is not a research finding.
     themes = '<h2>Main themes</h2>' + (''.join(statement(s) for s in output["main_themes"]) or '<p>No supported themes proposed.</p>') if "main_themes" in output else ''
@@ -100,7 +105,8 @@ def export_result(result, directory, *, excel=False):
             ["Researcher approved", False], ["Literature verification", "Not performed"], ["Execution", result["execution_mode"]],
             ["Synthetic", result["synthetic"]], ["Requested model", result["requested_model"]], ["Observed model", result["provider_reported_model"]],
             ["Input key", result["input_key"]], ["Canonical result", canonical.name], ["Contract", result["version"]],
-            ["Created", result["created_at"]], ["Diagnostics", result.get("diagnostics")]],
+            ["Created", result["created_at"]], ["Diagnostics", result.get("diagnostics")],
+            ["Citation attachment", result.get("citation_attachment", "Model-selected evidence references")]],
             "Papers": [["Paper ID", "Title", "External AI provenance", "Extraction", "Pages", "Quarantine excluded", "Source review ID"]],
             "Comparison": [["Paper ID", "Comparison with source IDs"]], "Themes": [["Theme and source IDs"]],
             "Relationships": [["Relationship and source IDs"]], "Question overlaps": [["Overlap and source IDs"]],
@@ -110,16 +116,32 @@ def export_result(result, directory, *, excel=False):
             "Source evidence": [["Evidence ID", "Paper ID", "Physical PDF page", "Original quote", "PDF SHA-256"]],
             "Source claims": [["Original claim ID", "Paper ID", "Role", "Original interpretation", "Evidence IDs", "Warnings"]],
             "Limits and searches": [["Kind", "Text"]]}
-        if contract is compact_contract:
+        if contract is not legacy_contract:
             del sheets["Themes"], sheets["Question overlaps"]
             sheets["Comparison"] = [["Paper ID", "Title", "Provisional assessment", "Original claim IDs", "Original evidence IDs"]]
             sheets["Source aliases"] = [["Kind", "Compact alias", "Original immutable ID"]]
             for group, mapping in result["source_aliases"].items():
                 sheets["Source aliases"].extend([[group, alias, ident] for alias, ident in mapping.items()])
+        if contract is claims_contract:
+            sheets["Citation links"] = [["Section", "Original claim ID", "Original evidence ID", "Paper ID", "Physical PDF page", "Citation origin"]]
+            def citation_rows(item, path):
+                if isinstance(item, dict):
+                    if item.get("citation_origin") == claims_contract.CITATION_ORIGIN:
+                        for cid, eids in item["claim_evidence_ids"].items():
+                            for eid in eids:
+                                passage = data["evidence"][eid]
+                                sheets["Citation links"].append([path, cid, eid, passage["paper_id"], passage["page_number"], item["citation_origin"]])
+                        return
+                    for field, child in item.items():
+                        citation_rows(child, path + "." + field)
+                elif isinstance(item, list):
+                    for i, child in enumerate(item):
+                        citation_rows(child, f"{path}[{i}]")
+            citation_rows(output, "$")
         for ident, paper in data["papers"].items():
             sheets["Papers"].append([ident, paper["title"], paper["provenance"], paper["extraction_status"], paper["physical_pdf_pages"], paper["quarantined_claim_count"], paper["source_review_id"]])
         for comparison in output["paper_comparison"]:
-            if contract is compact_contract:
+            if contract is not legacy_contract:
                 assessment = comparison["assessment"]
                 sheets["Comparison"].append([comparison["paper_id"], data["papers"][comparison["paper_id"]]["title"],
                     assessment["text"], assessment["claim_ids"], assessment["evidence_ids"]])

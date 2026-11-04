@@ -1,5 +1,14 @@
 # Synthesis reliability: v2 execution and reporting
 
+**V2 historical implementation guide.** The researcher subsequently executed
+the separately authorized v2 request: HTTP 200, STOP, 3,444 output tokens, valid
+JSON and structural schema, then `evidence_relationship` at
+`$.paper_comparison[0].assessment`. The failed result and spent receipt are
+preserved. The ledger is now 17/18, with one attempt left. Statements below about
+v2 remaining unexecuted and the 16/18 allowance describe its implementation
+milestone. Do not repeat the spent command. See [v3 source citations](synthesis-v3.md)
+for current preparation; v1/v2 schemas, caches and commands remain versioned.
+
 The first four-paper v1 attempt returned HTTP 200 but failed local validation.
 Its original `data/automated-research/attempt.json` and `result.json` remain
 unchanged. There is no accepted real synthesis, cache entry or research report.

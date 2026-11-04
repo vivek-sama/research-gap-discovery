@@ -90,20 +90,26 @@ def expand_response(value, catalog):
 
 def validate_synthesis(value, catalog):
     check_schema(value, SCHEMA)
-    for field, bound in (("paper_comparison", 4), ("semantic_relationships", 4), ("opportunities", 5), ("limitations", 4)):
-        if len(value[field]) > bound:
-            raise ValidationIssue("response_bounds", "$." + field, "Compact response exceeds its section bound.")
     result = expand_response(value, catalog)
-    validate_academic_prose(result, catalog)
+    return _validate_materialized(result, catalog)
+
+
+def _validate_materialized(result, catalog, *, max_evidence=18, check_prose=True):
+    """Shared integrity checks AFTER each version validates its raw model schema."""
+    for field, bound in (("paper_comparison", 4), ("semantic_relationships", 4), ("opportunities", 5), ("limitations", 4)):
+        if len(result[field]) > bound:
+            raise ValidationIssue("response_bounds", "$." + field, "Compact response exceeds its section bound.")
+    if check_prose:
+        validate_academic_prose(result, catalog)
     comparisons = result["paper_comparison"]
     if len(comparisons) != 4 or {c["paper_id"] for c in comparisons} != set(catalog["papers"]):
         raise ValidationIssue("paper_coverage", "$.paper_comparison", "Compare all four source papers exactly once.")
     for i, comparison in enumerate(comparisons):
-        support(comparison["assessment"], catalog, own_paper=comparison["paper_id"], path=f"$.paper_comparison[{i}].assessment")
+        support(comparison["assessment"], catalog, own_paper=comparison["paper_id"], path=f"$.paper_comparison[{i}].assessment", max_evidence=max_evidence)
     seen = set()
     for i, relation in enumerate(result["semantic_relationships"]):
         path = f"$.semantic_relationships[{i}].explanation"
-        support(relation["explanation"], catalog, multiple=True, path=path)
+        support(relation["explanation"], catalog, multiple=True, path=path, max_evidence=max_evidence)
         key = (relation["kind"], normalized(relation["explanation"]["text"]), tuple(sorted(relation["explanation"]["claim_ids"])))
         if key in seen:
             raise ValidationIssue("duplicate_relationship", path, "Duplicate semantic relationships require consolidation.")
@@ -112,5 +118,5 @@ def validate_synthesis(value, catalog):
         for field in ("potential_counterevidence", "verification_searches"):
             if len(opportunity[field]) > 2:
                 raise ValidationIssue("response_bounds", f"$.opportunities[{i}].{field}", "Compact response exceeds its list bound.")
-    result["opportunities"] = validate_opportunities(result["opportunities"], catalog)
+    result["opportunities"] = validate_opportunities(result["opportunities"], catalog, max_evidence=max_evidence)
     return result

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from analysis import exploratory as legacy_contract
 from analysis import exploratory_compact as compact_contract
+from analysis import exploratory_claims as claims_contract
 from analysis.exploratory import ValidationIssue, check_schema
 from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
 
@@ -40,7 +41,9 @@ def storage_directory(root, contract):
         return root / "data/automated-research"
     if contract is compact_contract:
         return root / "data/synthesis-reliability"
-    raise ProcessingError("Only the original v1 and compact v2 synthesis contracts are supported.")
+    if contract is claims_contract:
+        return root / "data/synthesis-v3"
+    raise ProcessingError("Only the versioned v1, v2 and v3 synthesis contracts are supported.")
 
 
 def strict_json(text):
@@ -148,8 +151,8 @@ class ValidatedCache:
         except ProcessingError:
             raise failed(self.diagnostics, "invalid_cache_json", "$") from None
         parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
-        if self.contract is compact_contract:
-            expected = compact_contract.request_catalog(self.catalog)["source_catalog_sha256"]
+        if self.contract in (compact_contract, claims_contract):
+            expected = self.contract.request_catalog(self.catalog)["source_catalog_sha256"]
             if (response.get("requestVersion") != self.contract.VERSION or response.get("requestKey") != key
                     or response.get("sourceCatalogSha256") != expected):
                 raise failed(self.diagnostics, "cache_identity_mismatch", "$")
@@ -163,9 +166,9 @@ class ValidatedCache:
         model = model if isinstance(model, str) and re.fullmatch(r"gemini-[\w.\-]{1,100}", model, re.ASCII) else None
         canonical = {"modelVersion": model, "candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps(value, ensure_ascii=False)}]}}]}
-        if self.contract is compact_contract:
+        if self.contract in (compact_contract, claims_contract):
             canonical.update(requestVersion=self.contract.VERSION, requestKey=key,
-                sourceCatalogSha256=compact_contract.request_catalog(self.catalog)["source_catalog_sha256"])
+                sourceCatalogSha256=self.contract.request_catalog(self.catalog)["source_catalog_sha256"])
         path = self.path(key)
         self.directory.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -262,8 +265,10 @@ def synthesize(catalog, transport, *, execution_mode):
             "Source quotation matching establishes location, not interpretation or author attribution.",
             "Suggested methodology and data access remain unverified. No literature verification search was performed.",
             "This result is excluded from trusted synthesis and approval workflows.", *catalog["warnings"]]}
-    if transport.contract is compact_contract:
-        result["source_aliases"] = compact_contract.aliases(catalog)
+    if transport.contract in (compact_contract, claims_contract):
+        result["source_aliases"] = transport.contract.aliases(catalog)
+    if transport.contract is claims_contract:
+        result["citation_attachment"] = claims_contract.CITATION_ORIGIN
     return result
 
 
@@ -314,8 +319,11 @@ def write_exclusive(path, value):
 def main(argv=None, *, contract=legacy_contract, root=None):
     root = ROOT if root is None else Path(root)
     directory = storage_directory(root, contract)
-    is_compact = contract is compact_contract
-    approval_flag = "--approve-gemini-3-5-flash-lite-v2-research" if is_compact else "--approve-gemini-3-5-flash-lite-research"
+    is_compact = contract in (compact_contract, claims_contract)
+    report_prefix = "v3-" if contract is claims_contract else "v2-" if is_compact else ""
+    approval_flag = {legacy_contract: "--approve-gemini-3-5-flash-lite-research",
+        compact_contract: "--approve-gemini-3-5-flash-lite-v2-research",
+        claims_contract: "--approve-gemini-3-5-flash-lite-v3-research"}[contract]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("preflight", "run-once", "report"))
     parser.add_argument("--data-dir", type=Path, default=root / "data")
@@ -354,9 +362,12 @@ def main(argv=None, *, contract=legacy_contract, root=None):
                         revised_receipt_available=not receipt.exists(),
                         output_target_tokens=[2500, 4500], output_estimate_note=
                             "Prompt target including JSON/references, not a measured or guaranteed provider output. The 8192 cap retains headroom; no token-count probe was made.",
-                        alias_counts={k: len(v) for k, v in compact_contract.aliases(catalog).items()},
-                        source_catalog_sha256=compact_contract.request_catalog(catalog)["source_catalog_sha256"],
+                        alias_counts={k: len(v) for k, v in contract.aliases(catalog).items()},
+                        source_catalog_sha256=contract.request_catalog(catalog)["source_catalog_sha256"],
                         source_catalog_lossless=True)
+                    if contract is claims_contract:
+                        report["citation_attachment"] = claims_contract.CITATION_ORIGIN
+                        report["model_selects_evidence_ids"] = False
                 if args.show_request:
                     report["proposed_request"] = wire
                 print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -388,7 +399,7 @@ def main(argv=None, *, contract=legacy_contract, root=None):
                 print(json.dumps(report, indent=2))
                 return 2
         from reporting.exploratory import export_result
-        output = root / "reports/automated-research" / (("v2-" if is_compact else "") + str(uuid4()))
+        output = root / "reports/automated-research" / (report_prefix + str(uuid4()))
         try:
             files = export_result(result, output, excel=args.excel or is_compact)
         except (ProcessingError, OSError, ValueError, KeyError, TypeError):

@@ -48,11 +48,14 @@ is spent and preserved. The [synthesis reliability guide](docs/synthesis-reliabi
 describes improved sanitized diagnostics and the compact v2 request. Check it
 offline with `python -m research.synthesis_reliability preflight --env-file .env
 --confirm-free-tier-and-billing-disabled`. Preflight cannot make a live request.
-The v2 `run-once` command now supports separately authorized execution and produces
-JSON, standalone HTML and Excel; all four approval/key conditions in the guide are
-required. Regenerate validated v2 outputs offline with
-`python -m research.synthesis_reliability report`. No real v2 request has been run;
-two internal Gemini attempts remain as of the November 4, 2026 audit.
+The researcher subsequently ran v2: Gemini returned complete, schema-valid JSON
+but its claim/evidence associations failed validation. The [v3 citation guide](docs/synthesis-v3.md)
+describes the new claim-only response contract: Python attaches the original
+verified evidence deterministically. Check it without network access with
+`python -m research.synthesis_v3 preflight --env-file .env
+--confirm-free-tier-and-billing-disabled`. V3 supports a separately authorized
+one-shot request and offline JSON/HTML/Excel report regeneration. No real v3
+request has been made; the existing ledger remains 17/18 with one attempt left.
 
 **Reports → Open report** now opens a research-focused viewer inside the
 dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export

@@ -172,9 +172,10 @@ def normalized(value):
     return " ".join(re.findall(r"\w+", value.casefold()))
 
 
-def support(statement, catalog, *, path="$", multiple=False, own_paper=None, gaps_only=False):
+def support(statement, catalog, *, path="$", multiple=False, own_paper=None, gaps_only=False, max_evidence=18):
     cids, eids = statement["claim_ids"], statement["evidence_ids"]
-    if not cids or not eids or len(cids) > 12 or len(eids) > 18 or len(cids) != len(set(cids)) or len(eids) != len(set(eids)):
+    if (not cids or not eids or len(cids) > 12 or (max_evidence is not None and len(eids) > max_evidence)
+            or len(cids) != len(set(cids)) or len(eids) != len(set(eids))):
         raise ValidationIssue("invalid_source_references", path, "Cited statements need bounded, unique source references.")
     if any(cid not in catalog["claims"] for cid in cids) or any(eid not in catalog["evidence"] for eid in eids):
         raise ValidationIssue("unknown_source_id", path, "Exploratory response references unknown or quarantined source IDs.")
@@ -256,10 +257,10 @@ def validate_synthesis(value, catalog):
     return result
 
 
-def validate_opportunities(opportunities, catalog):
+def validate_opportunities(opportunities, catalog, *, max_evidence=18):
     path = "$.opportunities"
     def cited(statement, **kwargs):
-        return support(statement, catalog, path=path, **kwargs)
+        return support(statement, catalog, path=path, max_evidence=max_evidence, **kwargs)
     seen = set()
     result = deepcopy(opportunities)
     for i, opportunity in enumerate(result):
