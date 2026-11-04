@@ -17,6 +17,11 @@ class NoRedirects(HTTPRedirectHandler):
         return None  # Never forward credentials or follow metadata links.
 
 
+def request_cache_key(url, *, params=None, body=None):
+    signature = json.dumps(["POST" if body is not None else "GET", url, params or {}, body], sort_keys=True)
+    return hashlib.sha256(signature.encode()).hexdigest()
+
+
 class Transport:
     HOSTS = {"api.openalex.org", "api.semanticscholar.org", "generativelanguage.googleapis.com"}
 
@@ -36,22 +41,23 @@ class Transport:
         self.before_attempt = before_attempt
         self.stop_on_unavailable = stop_on_unavailable
 
-    def request(self, url, *, params=None, headers=None, body=None):
+    def request(self, url, *, params=None, headers=None, body=None, validator=None):
         parsed = urlsplit(url)
         if parsed.scheme != "https" or parsed.hostname not in self.HOSTS or parsed.query or parsed.username:
             raise DiscoveryError("Only documented provider HTTPS endpoints are allowed.")
         method = "POST" if body is not None else "GET"
         # Credentials go in headers, never cache keys, logs or exports.
-        signature = json.dumps([method, url, params or {}, body], sort_keys=True)
-        key = hashlib.sha256(signature.encode()).hexdigest()
+        key = request_cache_key(url, params=params, body=body)
         cached = self.store.cached(key)
         if cached is not None:
+            if validator:
+                validator(cached)  # An invalid legacy cache must not trigger a hidden replacement call.
             self.cache_hits += 1
             return cached
         if not self.live:
             raise DiscoveryError("Live API calls are disabled. Explicit approval is required.")
         if parsed.hostname in self.blocked_hosts:
-            raise DiscoveryError(f"{parsed.hostname}: further requests stopped after an access/quota failure in this run.")
+            raise DiscoveryError(f"{parsed.hostname}: further requests stopped after a provider, access or quota failure in this run.", code="provider_stopped")
         request_url = url + ("?" + urlencode(params) if params else "")
         data = json.dumps(body).encode() if body is not None else None
         request = Request(request_url, data=data, headers={
@@ -59,7 +65,7 @@ class Transport:
             "Content-Type": "application/json", **(headers or {})}, method=method)
         for attempt in range(self.max_attempts):
             if self.requests >= self.max_requests:
-                raise DiscoveryError("Per-run request limit reached; partial results will be retained.")
+                raise DiscoveryError("Per-run request limit reached; partial results will be retained.", code="request_budget")
             elapsed = time.monotonic() - self.last_request.get(parsed.hostname, 0)
             self.sleep(max(0, 1.1 - elapsed))
             if self.before_attempt:
@@ -74,6 +80,8 @@ class Transport:
                 payload = json.loads(raw)
                 if not isinstance(payload, dict) or "error" in payload:
                     raise DiscoveryError("Provider returned an invalid or error JSON object.")
+                if validator:
+                    validator(payload)  # Never cache malformed/truncated or invalid model selections.
                 self.store.cache(key, payload)
                 return payload
             except HTTPError as exc:
@@ -82,11 +90,12 @@ class Transport:
                 exc.close()
                 if status == 503 and self.stop_on_unavailable:
                     self.blocked_hosts.add(parsed.hostname)
-                    raise DiscoveryError(f"{parsed.hostname}: HTTP 503; provider unavailable. Live work stopped to preserve the approved allowance.") from None
+                    raise DiscoveryError(f"{parsed.hostname}: HTTP 503; provider unavailable. Live work stopped to preserve the approved allowance.", code="provider_unavailable", http_status=status) from None
                 if status not in {429, 500, 502, 503, 504} or attempt == self.max_attempts - 1:
                     if status in {401, 403, 429}:
                         self.blocked_hosts.add(parsed.hostname)
-                    raise DiscoveryError(f"{parsed.hostname}: HTTP {status}; check access/quota or retry later.") from None
+                    code = "quota" if status == 429 else "provider_unavailable" if status in {500, 502, 503, 504} else "access" if status in {401, 403} else "http_error"
+                    raise DiscoveryError(f"{parsed.hostname}: HTTP {status}; check access/quota or retry later.", code=code, http_status=status) from None
                 delay = 2 ** (attempt + 1)
                 if retry_after:
                     try:
@@ -98,12 +107,13 @@ class Transport:
                             pass
                 if delay > 60:
                     self.blocked_hosts.add(parsed.hostname)
-                    raise DiscoveryError(f"{parsed.hostname}: rate limited; retry after the provider cooldown.") from None
+                    raise DiscoveryError(f"{parsed.hostname}: rate limited; retry after the provider cooldown.", code="quota", http_status=status) from None
                 self.sleep(delay)
-            except (URLError, TimeoutError, socket.timeout, OSError):
+            except (URLError, TimeoutError, socket.timeout, OSError) as exc:
                 if attempt == self.max_attempts - 1:
-                    raise DiscoveryError(f"{parsed.hostname}: network request failed after {self.max_attempts} attempts.") from None
+                    code = "timeout" if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError) else "network"
+                    raise DiscoveryError(f"{parsed.hostname}: network request failed after {self.max_attempts} attempts.", code=code) from None
                 self.sleep(2 ** (attempt + 1))
-            except (ValueError, UnicodeError):
-                raise DiscoveryError(f"{parsed.hostname}: malformed JSON response.") from None
+            except (ValueError, UnicodeError, RecursionError):
+                raise DiscoveryError(f"{parsed.hostname}: malformed JSON response.", code="invalid_json") from None
         raise DiscoveryError("Request failed.")

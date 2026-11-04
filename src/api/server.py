@@ -99,6 +99,15 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError("A single bounded JSON body is required.", 400)
         length = int(lengths[0])
         if length > MAX_BODY:
+            # Closing with unread upload bytes can discard the 413 response on
+            # Windows. Drain only the bounded limit plus one byte, never decode
+            # or accept it; arbitrarily large/slow uploads remain bounded.
+            remaining = MAX_BODY + 1
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
             raise APIError("The review is too large. Submit at most 1 MB of structured review data.", 413)
         if not length:
             raise APIError("A JSON request body is required.", 400)

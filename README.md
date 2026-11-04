@@ -117,5 +117,16 @@ separate `researcher_reviewed_from_segment_results` status:
 python -m research.segment_review --data-dir data/technical-evaluation prepare --all --excel
 ```
 
+Consolidation can be checked without credentials, network access or database writes:
+
+```powershell
+python -m research.consolidation diagnose --data-dir data/technical-evaluation --paper-id paper-1ca07cb506037b0818d0a270c5e80865
+```
+
+The [pipeline reliability guide](docs/pipeline-reliability.md) explains checkpoint
+and cache recovery, current real-data status, the existing request ledger, and a
+separately authorized one-attempt continuation. That live continuation has **not**
+been executed. Diagnostic readiness does not mean completed research analysis.
+
 The command prints the local review index path. Original segment interpretations
 remain provisional until the researcher approves them; no API calls are made.

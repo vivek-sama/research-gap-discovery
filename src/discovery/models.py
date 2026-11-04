@@ -9,6 +9,10 @@ from urllib.parse import unquote, urlsplit
 class DiscoveryError(Exception):
     """An actionable, credential-free discovery failure."""
 
+    def __init__(self, message, *, code="provider_error", http_status=None):
+        super().__init__(message)
+        self.code, self.http_status = code, http_status
+
 
 def normalize_doi(value):
     value = unquote(value or "").strip().lower()

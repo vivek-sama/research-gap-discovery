@@ -3,9 +3,11 @@
 import json
 import os
 import re
+import sqlite3
 
 from discovery.models import DiscoveryError
-from .evidence import validate_claim, validate_gap
+from discovery.transport import request_cache_key
+from .evidence import validate_claim, validate_gap, validate_evidence
 from .schema import ANALYSIS_SCHEMA, validate_response
 from .model_provenance import model_provenance
 from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
@@ -15,6 +17,73 @@ from processing.records import ProcessingError, digest, now, paper_id, stable_id
 PROMPT_VERSION = "individual-paper-v2"
 MAX_SEGMENTS = 24
 SEGMENT_CHARS = 12000
+
+
+class AnalysisFailure(ProcessingError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def analysis_keys(paper, extraction, chunks, segment_chars, model):
+    """Keep historical input keys identical for resumption and read-only diagnostics."""
+    version = ":".join([PROMPT_VERSION, model, extraction["extraction_version"]])
+    source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
+    key = stable_id(extraction["content_hash"], source_text, paper.title, extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+    return version, version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version, key
+
+
+def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars):
+    """Legacy response-only checkpoints remain valid; supplied lineage must match."""
+    expected = {"paper_id": ident, "source_pdf_hash": extraction["content_hash"],
+                "extraction_version": extraction["extraction_version"], "segment_chars": segment_chars,
+                "segment_number": index + 1, "total_segments": len(chunks),
+                "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunks[index]]}
+    if any(k in checkpoint and checkpoint[k] != value for k, value in expected.items()):
+        raise AnalysisFailure("Saved segment lineage does not match the original PDF/extraction and input key; no checkpoint was resubmitted.", "checkpoint_mismatch")
+    return validate_response(checkpoint["response"])
+
+
+def cached_consolidation(cached, catalog):
+    """Re-materialize cached selections against these exact immutable source claims."""
+    selected = cached.get("audit", {}).get("selected_ids", cached["response"])
+    response, _ = materialize_selection(selected, catalog)
+    if response != cached["response"]:
+        raise AnalysisFailure("Cached consolidation differs from its original source selection; cache was preserved without reuse.", "cache_validation")
+    return response
+
+
+def invalid_citations(validated):
+    claims = [validated["research_objective"], *[c for role in ("main_findings", "limitations", "future_research", "gaps") for c in validated[role]]]
+    return [e for c in claims for e in c["evidence"] if e["validation_status"] != "verified_quote"]
+
+
+def request_body(payload, schema, instruction, max_tokens):
+    return {"systemInstruction": {"parts": [{"text": instruction + "\nPrompt version: " + PROMPT_VERSION}]},
+            "contents": [{"parts": [{"text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
+                                 "responseMimeType": "application/json", "responseSchema": schema}}
+
+
+def validate_completion(cached, ident, extraction, model, strict_citations):
+    expected = {"paper_id": ident, "status": "analyzed", "content_hash": extraction["content_hash"],
+                "extraction_version": extraction["extraction_version"], "model": model}
+    if any(cached.get(k) != v for k, v in expected.items()):
+        raise AnalysisFailure("Completed analysis cache does not match the selected source/version; original record was preserved.", "cache_validation")
+    raw = {}
+    for role in ("research_objective", "main_findings", "limitations", "future_research", "gaps"):
+        claims = [cached[role]] if role == "research_objective" else cached[role]
+        restored = []
+        for claim in claims:
+            fields = ("question", "kind", "reason_unanswered") if role == "gaps" else ("text",)
+            value = {k: claim[k] for k in fields}
+            value["evidence"] = [{k: e[k] for k in ("quote", "page_number")} for e in claim["evidence"]]
+            if strict_citations and any(e["validation_status"] != "verified_quote" for e in validate_evidence(value["evidence"], extraction["pages"], ident, extraction["content_hash"])):
+                raise AnalysisFailure("Completed consolidation cache has invalid source citations; no new completion or provider call was made.", "cache_validation")
+            restored.append(value)
+        raw[role] = restored[0] if role == "research_objective" else restored
+    validate_response(raw)
+    return cached
 
 
 def segments(pages, *, size=SEGMENT_CHARS, max_segments=MAX_SEGMENTS):
@@ -67,31 +136,45 @@ class PaperAnalyzer:
         self.segment_chars = segment_chars
         self.last_model_provenance = None
 
-    def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192):
-        response = self.transport.request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self.api_key}, body={
-                "systemInstruction": {"parts": [{"text": instruction + "\nPrompt version: " + PROMPT_VERSION}]},
-                "contents": [{"parts": [{"text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
-                                     "responseMimeType": "application/json", "responseSchema": schema}})
+    def _parse_json(self, response, validate=None):
         try:
             candidate = response["candidates"][0]
-            if candidate.get("finishReason") != "STOP":
-                raise ValueError()
+            reason = candidate.get("finishReason")
+            if reason != "STOP":
+                raise AnalysisFailure("Gemini analysis was truncated or did not finish normally; no completion was saved.", "truncated_response" if reason == "MAX_TOKENS" else "incomplete_response")
             raw = "".join(part["text"] for part in candidate["content"]["parts"] if "text" in part and not part.get("thought"))
             if self.api_key and self.api_key in raw:
                 raise ValueError()
-            value = json.loads(raw)
-        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
-            raise ProcessingError("Gemini returned blocked, malformed, truncated or incomplete analysis JSON.") from None
+            def unique(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError()
+                    result[key] = value
+                return result
+            value = json.loads(raw, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
+            raise AnalysisFailure("Gemini returned malformed or invalid analysis JSON; no completion was saved.", "invalid_json") from None
+        if validate:
+            try:
+                validate(value)
+            except ProcessingError as exc:
+                raise AnalysisFailure("Gemini output validation failed: " + str(exc), "response_validation") from None
+        return value
+
+    def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192, validate=validate_response):
+        response = self.transport.request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+            headers={"x-goog-api-key": self.api_key}, body=request_body(payload, schema, instruction, max_tokens),
+            validator=lambda value: self._parse_json(value, validate))
+        value = self._parse_json(response, validate)  # Also validate transports supplied by callers/tests.
         self.last_model_provenance = model_provenance(self.model, response)
         return value
 
     def _generate(self, payload):
         return validate_response(self._request_json(payload))
 
-    def _consolidate(self, paper, responses, ident, segment_version, content_key):
+    def _consolidate(self, paper, responses, ident, segment_version, content_key, *, before_request=None):
         catalog = make_catalog(responses)
         payload = {"paper_title": paper.title, "catalog": catalog}
         if payload_bytes(payload) > 180000:
@@ -99,16 +182,25 @@ class PaperAnalyzer:
         version = segment_version + ":" + CONSOLIDATION_VERSION + ":requested=" + self.model
         cache_key = stable_id(content_key, catalog)
         if cached := self.store.get("analysis_consolidation", ident, version, cache_key):
-            validate_response(cached["response"])
-            return cached["response"], {**cached["audit"], "cache_hit": True}
-        raw = self._request_json(payload, schema=SELECTION_SCHEMA,
-            instruction=CONSOLIDATION_INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION, max_tokens=CONSOLIDATION_OUTPUT_TOKENS)
+            return cached_consolidation(cached, catalog), {**cached["audit"], "cache_hit": True}
+        instruction = CONSOLIDATION_INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION
+        body = request_body(payload, SELECTION_SCHEMA, instruction, CONSOLIDATION_OUTPUT_TOKENS)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        cached_raw = self.store.cached(request_cache_key(url, body=body))
+        if cached_raw is not None:
+            raw = self._parse_json(cached_raw, lambda value: materialize_selection(value, catalog))
+            self.last_model_provenance = model_provenance(self.model, cached_raw)
+        else:
+            if before_request:
+                before_request()
+            raw = self._request_json(payload, schema=SELECTION_SCHEMA, instruction=instruction,
+                max_tokens=CONSOLIDATION_OUTPUT_TOKENS, validate=lambda value: materialize_selection(value, catalog))
         response, selection_audit = materialize_selection(raw, catalog)
         audit = {"method": "Gemini semantic selection of existing segment claims; researcher review required",
                  "version": CONSOLIDATION_VERSION, "source_segments": len(responses),
                  "catalog_claims": len(catalog["claims"]), "unique_evidence": len(catalog["evidence"]),
                  "input_payload_bytes": payload_bytes(payload), "schema_bytes": payload_bytes(SELECTION_SCHEMA),
-                 "output_token_limit": CONSOLIDATION_OUTPUT_TOKENS, "cache_hit": False, **selection_audit}
+                 "output_token_limit": CONSOLIDATION_OUTPUT_TOKENS, "cache_hit": False, "raw_cache_hit": cached_raw is not None, **selection_audit}
         audit["model_provenance"] = self.last_model_provenance
         self.store.put("analysis_consolidation", ident, version, cache_key, {"response": response, "audit": audit})
         return response, audit
@@ -122,6 +214,14 @@ class PaperAnalyzer:
                 "errors": [], "warnings": [], "cache_hit": False,
                 "full_text_available": False, "analysis_scope": "none",
                 "extraction_status": extraction.get("status"), "literature_verification_status": "not_performed"}
+        stage = "source_validation"
+        def require_approval():
+            if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
+                raise AnalysisFailure("Paid API usage is disabled; no analysis requests were made.", "authorization")
+            if not approved or not free_tier_confirmed or not submission_authorized:
+                raise AnalysisFailure("New analysis requires live-call approval, verified free-tier settings and explicit authorization to submit this paper's text.", "authorization")
+            if not self.api_key or not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model or ""):
+                raise AnalysisFailure("Configure GEMINI_API_KEY and GEMINI_ANALYSIS_MODEL (or GEMINI_MODEL).", "configuration")
         try:
             status = extraction.get("status")
             if status != "extracted" and not (status == "partial" and allow_partial):
@@ -133,28 +233,20 @@ class PaperAnalyzer:
                 path = self.store.local_path(extraction["pdf_path"])
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
-            version = ":".join([PROMPT_VERSION, self.model, extraction["extraction_version"]])
-            analysis_version = version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version
-            # Cache actual model inputs, not changing discovery ranks/search provenance.
-            source_text = [{"page_number": page["page_number"], "text": page["text"]} for page in pages]
-            content_key = stable_id(checksum, source_text, paper.title, extraction["analysis_scope"], self.segment_chars, MAX_SEGMENTS)
+            version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model)
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
-                return {**cached, "cache_hit": True}
-            if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
-                raise ProcessingError("Paid API usage is disabled; no analysis requests were made.")
-            if not approved or not free_tier_confirmed or not submission_authorized:
-                raise ProcessingError("New analysis requires live-call approval, verified free-tier settings and explicit authorization to submit this paper's text.")
-            if not self.api_key or not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model or ""):
-                raise ProcessingError("Configure GEMINI_API_KEY and GEMINI_ANALYSIS_MODEL (or GEMINI_MODEL).")
+                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1), "cache_hit": True}
             raw_segments, model_sources = [], []
             for index, chunk in enumerate(chunks):
+                stage = "segment_analysis"
                 chunk_key = stable_id(content_key, index, chunk)
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
-                    value = validate_response(checkpoint["response"])
+                    value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars)
                     provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
+                    require_approval()
                     value = self._generate({"paper_title": paper.title, "scope": extraction["analysis_scope"],
                                             "segment": index + 1, "segments": len(chunks), "source_fragments": chunk})
                     # Persist completed segments, so a later quota failure is resumable.
@@ -169,12 +261,17 @@ class PaperAnalyzer:
                 final = raw_segments[0]
                 consolidation = {"method": "single segment; no consolidation request", "cache_hit": True}
             else:
-                final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key)
+                stage = "consolidation"
+                final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key, before_request=require_approval)
+            stage = "evidence_validation"
             validate_response(final)
             validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
             for key in ("main_findings", "limitations", "future_research"):
                 validated[key] = [validate_claim(item, pages, ident, checksum) for item in final[key]]
             validated["gaps"] = [validate_gap(gap, pages, ident, checksum) for gap in final["gaps"]]
+            if len(chunks) > 1 and invalid_citations(validated):
+                base.update(validated)  # Keep diagnostics visible, never as a usable completion artifact.
+                raise AnalysisFailure("Selected consolidation citations do not match the original physical PDF pages. Check source evidence or use explicit researcher review; no completed analysis was saved.", "invalid_citations")
             warnings = list(extraction.get("warnings", []))
             warnings.append("Quote matching verifies text location only. Findings, explicit attribution, inferred questions and importance require human review.")
             base.update(**validated, status="analyzed", content_hash=checksum,
@@ -187,7 +284,17 @@ class PaperAnalyzer:
             base["extraction_quality"] = extraction.get("quality", {})
             base["segment_model_provenance"] = model_sources
             base["provider_reported_models"] = sorted({p["provider_reported_model"] for p in model_sources if p and p.get("provider_reported_model")})
+            stage = "persistence"
             return self.store.put("analysis", ident, analysis_version, content_key, base)
-        except (ProcessingError, DiscoveryError, KeyError, TypeError, ValueError, OSError) as exc:
-            base.update(status="analysis_failed", errors=[str(exc) if isinstance(exc, (ProcessingError, DiscoveryError)) else "Invalid extraction/analysis structure."])
-            return self.store.event("analysis", ident, base)
+        except (ProcessingError, DiscoveryError, KeyError, TypeError, ValueError, AttributeError, RecursionError, OSError, sqlite3.Error) as exc:
+            base.update(status="analysis_failed", failure_stage=stage, error_category=getattr(exc, "code", "local_storage" if isinstance(exc, (OSError, sqlite3.Error)) else "local_validation"),
+                        http_status=getattr(exc, "http_status", None),
+                        errors=[str(exc) if isinstance(exc, (ProcessingError, DiscoveryError)) else
+                                "Local research storage is unavailable. Restore access and resume from the preserved checkpoints/caches." if isinstance(exc, (OSError, sqlite3.Error)) else
+                                "Invalid extraction/analysis structure."],
+                        recovery="Saved checkpoints are retained. Run offline diagnostics; a later provider request requires separate authorization. The guided dashboard supports explicit researcher review.")
+            try:
+                return self.store.event("analysis", ident, base)
+            except (OSError, sqlite3.Error):
+                base["warnings"].append("Failure history could not be saved because local storage is unavailable. Existing successful records were not replaced.")
+                return base

@@ -346,7 +346,9 @@ class DashboardAPITests(unittest.TestCase):
         self.assertEqual(self.call(path, {"document": doc, "base_revision": None, "approved": True})[0], 422)
         for raw in (b'{}{}', b'{"document":null,"document":{}}', b'{"x":NaN}'):
             self.assertEqual(self.call(path, raw=raw)[0], 400)
-        self.assertEqual(self.call(path, raw=b"x" * (MAX_BODY + 1))[0], 413)
+        for _ in range(3):  # Windows must receive the rejection, not a connection reset.
+            self.assertEqual(self.call(path, raw=b"x" * (MAX_BODY + 1))[0], 413)
+        self.assertEqual(self.service.history(self.ids[0]), [])
 
     def test_no_raw_or_forged_provenance_fields_are_accepted(self):
         body = self.approval()
