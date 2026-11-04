@@ -106,6 +106,10 @@ def _validate_materialized(result, catalog, *, max_evidence=18, check_prose=True
         raise ValidationIssue("paper_coverage", "$.paper_comparison", "Compare all four source papers exactly once.")
     for i, comparison in enumerate(comparisons):
         support(comparison["assessment"], catalog, own_paper=comparison["paper_id"], path=f"$.paper_comparison[{i}].assessment", max_evidence=max_evidence)
+    return _validate_crosspaper(result, catalog, max_evidence=max_evidence)
+
+
+def _validate_crosspaper(result, catalog, *, max_evidence=18):
     seen = set()
     for i, relation in enumerate(result["semantic_relationships"]):
         path = f"$.semantic_relationships[{i}].explanation"

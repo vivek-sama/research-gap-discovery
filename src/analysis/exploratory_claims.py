@@ -52,7 +52,7 @@ aliases = compact.aliases
 request_catalog = compact.request_catalog
 
 
-def _expand_claims(value, catalog):
+def _expand_claims(value, catalog, *, schema=SCHEMA):
     mapping = aliases(catalog)
     def expand(item, schema, path):
         if schema["type"] == "OBJECT":
@@ -74,7 +74,7 @@ def _expand_claims(value, catalog):
         if schema["type"] == "ARRAY":
             return [expand(v, schema["items"], f"{path}[{i}]") for i, v in enumerate(item)]
         return item
-    return expand(value, SCHEMA, "$")
+    return expand(value, schema, "$")
 
 
 def _attach(statement, catalog, path):
@@ -105,9 +105,9 @@ def _attach(statement, catalog, path):
         supporting_paper_ids=sorted({p["paper_id"] for p in located.values()}))
 
 
-def validate_synthesis(value, catalog):
-    check_schema(value, SCHEMA)
-    result = _expand_claims(value, catalog)
+def materialize_claims(value, catalog, *, schema=SCHEMA):
+    check_schema(value, schema)
+    result = _expand_claims(value, catalog, schema=schema)
     # Check model interpretations before attaching verbatim source text: quotations
     # may discuss literature absence without being assertions made by this model.
     validate_academic_prose(result, catalog)
@@ -122,6 +122,11 @@ def validate_synthesis(value, catalog):
             for i, child in enumerate(item):
                 attach(child, f"{path}[{i}]")
     attach(result, "$")
+    return result
+
+
+def validate_synthesis(value, catalog):
+    result = materialize_claims(value, catalog)
     # Evidence count is bounded by the validated source catalog, not by an AI
     # output-reference cap. All evidence for each selected claim must survive.
     return compact._validate_materialized(result, catalog, max_evidence=None, check_prose=False)

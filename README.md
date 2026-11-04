@@ -55,7 +55,14 @@ verified evidence deterministically. Check it without network access with
 `python -m research.synthesis_v3 preflight --env-file .env
 --confirm-free-tier-and-billing-disabled`. V3 supports a separately authorized
 one-shot request and offline JSON/HTML/Excel report regeneration. No real v3
-request has been made; the existing ledger remains 17/18 with one attempt left.
+request was made during that implementation milestone. The researcher subsequently
+ran v3: generation completed, but its per-paper assessment cited another paper.
+The [architecture fix](docs/synthesis-architecture.md) introduces v4: Python copies
+the original source-paper analyses, while Gemini is reserved for cross-paper
+inference. Failed academic validation can now retain a private quarantined draft
+for offline inspection. Check v4 with `python -m research.synthesis_v4 preflight
+--env-file .env --confirm-free-tier-and-billing-disabled`. The ledger is **18/18,
+exhausted**; preflight is read-only and live execution remains blocked.
 
 **Reports → Open report** now opens a research-focused viewer inside the
 dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export

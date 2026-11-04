@@ -5,6 +5,7 @@ from pathlib import Path
 
 from analysis import exploratory as legacy_contract, exploratory_compact as compact_contract
 from analysis import exploratory_claims as claims_contract
+from analysis import exploratory_crosspaper as crosspaper_contract
 from analysis.exploratory import LABEL, STATUS
 from processing.records import ProcessingError
 from reporting.excel import write_workbook
@@ -12,7 +13,7 @@ from reporting.html import h, link
 
 
 def validate_result(result):
-    contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract)}
+    contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract, crosspaper_contract)}
     contract = contracts.get(result.get("version"))
     if contract is None:
         raise ProcessingError("Unsupported exploratory report version; no contract fallback is allowed.")
@@ -22,10 +23,12 @@ def validate_result(result):
             or result.get("execution_mode") not in {"live", "mocked", "cached"}
             or contract.validate_synthesis(result["model_response"], result["source_catalog"]) != result["synthesis"]):
         raise ProcessingError("Exploratory exports require a validated provisional result with preserved model response.")
-    if contract in (compact_contract, claims_contract) and result.get("source_aliases") != contract.aliases(result["source_catalog"]):
+    if contract in (compact_contract, claims_contract, crosspaper_contract) and result.get("source_aliases") != contract.aliases(result["source_catalog"]):
         raise ProcessingError("Compact report aliases must match the immutable source catalog.")
-    if contract is claims_contract and result.get("citation_attachment") != claims_contract.CITATION_ORIGIN:
+    if contract in (claims_contract, crosspaper_contract) and result.get("citation_attachment") != claims_contract.CITATION_ORIGIN:
         raise ProcessingError("V3 reports require deterministic source citation provenance.")
+    if contract is crosspaper_contract and result.get("paper_comparison_assembly") != crosspaper_contract.PAPER_ORIGIN:
+        raise ProcessingError("V4 reports require deterministic original-paper assembly provenance.")
     return contract
 
 
@@ -45,10 +48,20 @@ def html_report(result):
         comparisons += f'<article><h3>{h(paper["title"])}</h3><p>{h(", ".join(paper["authors"]))} · {h(paper["year"])}</p>'
         comparisons += f'<p>{link("https://doi.org/" + paper["doi"], "DOI " + paper["doi"]) if paper.get("doi") else "No DOI recorded"}</p>'
         comparisons += f'<p><strong>External ChatGPT-assisted draft</strong> · Extraction: {h(paper["extraction_status"])} · {paper["physical_pdf_pages"]} physical PDF pages · {paper["quarantined_claim_count"]} quarantined claims excluded.</p>'
-        fields = (("assessment", "Provisional assessment: findings, methods and limitations"),) if contract is not legacy_contract else (
-            ("summary", "Provisional findings"), ("methods_and_data", "Methods and data"), ("ai_approach", "AI approach"), ("limitations", "Limitations"))
-        for field, label in fields:
-            comparisons += f'<h4>{label}</h4>{statement(comparison[field])}'
+        if contract is crosspaper_contract:
+            comparisons += '<p class="badge">Provisional source analysis assembled by Python; original external interpretations.</p>'
+            for source in comparison["source_claims"]:
+                comparisons += f'<h4>{h(source["role"].replace("_", " ").title())}</h4>{statement(source["citation"])}'
+                details = {k: v for k, v in source["interpretation"].items() if k not in {"text", "question"}}
+                if details:
+                    comparisons += '<dl>' + ''.join(f'<dt>{h(k.replace("_", " "))}</dt><dd>{h(v)}</dd>' for k, v in details.items()) + '</dl>'
+                if source["warnings"]:
+                    comparisons += bullets(source["warnings"])
+        else:
+            fields = (("assessment", "Provisional assessment: findings, methods and limitations"),) if contract is not legacy_contract else (
+                ("summary", "Provisional findings"), ("methods_and_data", "Methods and data"), ("ai_approach", "AI approach"), ("limitations", "Limitations"))
+            for field, label in fields:
+                comparisons += f'<h4>{label}</h4>{statement(comparison[field])}'
         comparisons += '</article>'
     opportunities = ''
     for index, opportunity in enumerate(output["opportunities"], 1):
@@ -106,7 +119,8 @@ def export_result(result, directory, *, excel=False):
             ["Synthetic", result["synthetic"]], ["Requested model", result["requested_model"]], ["Observed model", result["provider_reported_model"]],
             ["Input key", result["input_key"]], ["Canonical result", canonical.name], ["Contract", result["version"]],
             ["Created", result["created_at"]], ["Diagnostics", result.get("diagnostics")],
-            ["Citation attachment", result.get("citation_attachment", "Model-selected evidence references")]],
+            ["Citation attachment", result.get("citation_attachment", "Model-selected evidence references")],
+            ["Paper comparison assembly", result.get("paper_comparison_assembly", "Model-generated assessment")]],
             "Papers": [["Paper ID", "Title", "External AI provenance", "Extraction", "Pages", "Quarantine excluded", "Source review ID"]],
             "Comparison": [["Paper ID", "Comparison with source IDs"]], "Themes": [["Theme and source IDs"]],
             "Relationships": [["Relationship and source IDs"]], "Question overlaps": [["Overlap and source IDs"]],
@@ -122,7 +136,7 @@ def export_result(result, directory, *, excel=False):
             sheets["Source aliases"] = [["Kind", "Compact alias", "Original immutable ID"]]
             for group, mapping in result["source_aliases"].items():
                 sheets["Source aliases"].extend([[group, alias, ident] for alias, ident in mapping.items()])
-        if contract is claims_contract:
+        if contract in (claims_contract, crosspaper_contract):
             sheets["Citation links"] = [["Section", "Original claim ID", "Original evidence ID", "Paper ID", "Physical PDF page", "Citation origin"]]
             def citation_rows(item, path):
                 if isinstance(item, dict):
@@ -141,7 +155,13 @@ def export_result(result, directory, *, excel=False):
         for ident, paper in data["papers"].items():
             sheets["Papers"].append([ident, paper["title"], paper["provenance"], paper["extraction_status"], paper["physical_pdf_pages"], paper["quarantined_claim_count"], paper["source_review_id"]])
         for comparison in output["paper_comparison"]:
-            if contract is not legacy_contract:
+            if contract is crosspaper_contract:
+                for source in comparison["source_claims"]:
+                    citation = source["citation"]
+                    sheets["Comparison"].append([comparison["paper_id"], data["papers"][comparison["paper_id"]]["title"],
+                        {"role": source["role"], "original_interpretation": source["interpretation"], "assembly_origin": comparison["assembly_origin"]},
+                        citation["claim_ids"], citation["evidence_ids"]])
+            elif contract is not legacy_contract:
                 assessment = comparison["assessment"]
                 sheets["Comparison"].append([comparison["paper_id"], data["papers"][comparison["paper_id"]]["title"],
                     assessment["text"], assessment["claim_ids"], assessment["evidence_ids"]])

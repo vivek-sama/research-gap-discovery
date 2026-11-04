@@ -1,5 +1,13 @@
 # V3 synthesis: claim selection and deterministic citations
 
+**Historical v3 guide.** The researcher subsequently executed v3: HTTP 200, STOP,
+valid JSON/schema, 18,827 input tokens and 2,993 output tokens, followed by
+`wrong_paper` at `$.paper_comparison[0].assessment`. Its spent receipt/result are
+preserved; the ledger is now 18/18 and exhausted. Statements below about an unused
+receipt and one remaining attempt describe v3's implementation milestone. See the
+[architecture fix](synthesis-architecture.md) for current v4 preparation and private
+failure recovery. Do not repeat the spent command or alter the exhausted ledger.
+
 V2 completed generation (HTTP 200, STOP, 3,444 output tokens, valid JSON/schema),
 then failed its first paper assessment's claim/evidence association check.
 The retained diagnostics establish that validation stage, but do not identify the

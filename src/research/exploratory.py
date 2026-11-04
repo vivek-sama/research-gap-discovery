@@ -15,6 +15,7 @@ from uuid import uuid4
 from analysis import exploratory as legacy_contract
 from analysis import exploratory_compact as compact_contract
 from analysis import exploratory_claims as claims_contract
+from analysis import exploratory_crosspaper as crosspaper_contract
 from analysis.exploratory import ValidationIssue, check_schema
 from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
 
@@ -43,7 +44,9 @@ def storage_directory(root, contract):
         return root / "data/synthesis-reliability"
     if contract is claims_contract:
         return root / "data/synthesis-v3"
-    raise ProcessingError("Only the versioned v1, v2 and v3 synthesis contracts are supported.")
+    if contract is crosspaper_contract:
+        return root / "data/synthesis-v4"
+    raise ProcessingError("Unsupported versioned synthesis contract.")
 
 
 def strict_json(text):
@@ -62,7 +65,7 @@ def strict_json(text):
         raise ProcessingError("Model output is malformed or excessively nested JSON.") from None
 
 
-def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, diagnostics=None):
+def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, diagnostics=None, quarantine=None):
     diagnostics = diagnostics if diagnostics is not None else empty_diagnostics()
     try:
         if not isinstance(response, dict):
@@ -96,10 +99,16 @@ def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, d
             validated = contract.validate_synthesis(value, catalog)
         except ValidationIssue as exc:
             diagnostics["academic_evidence_validation_succeeded"] = False
-            raise failed(diagnostics, exc.category, exc.path) from None
+            issue = failed(diagnostics, exc.category, exc.path)
+            if quarantine:
+                quarantine(value, diagnostics)
+            raise issue from None
         except ProcessingError:
             diagnostics["academic_evidence_validation_succeeded"] = False
-            raise failed(diagnostics, "academic_validation", "$") from None
+            issue = failed(diagnostics, "academic_validation", "$")
+            if quarantine:
+                quarantine(value, diagnostics)
+            raise issue from None
         diagnostics["academic_evidence_validation_succeeded"] = True
         return value, validated
     except (KeyError, IndexError, TypeError, AttributeError, RecursionError):
@@ -151,7 +160,7 @@ class ValidatedCache:
         except ProcessingError:
             raise failed(self.diagnostics, "invalid_cache_json", "$") from None
         parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
-        if self.contract in (compact_contract, claims_contract):
+        if self.contract in (compact_contract, claims_contract, crosspaper_contract):
             expected = self.contract.request_catalog(self.catalog)["source_catalog_sha256"]
             if (response.get("requestVersion") != self.contract.VERSION or response.get("requestKey") != key
                     or response.get("sourceCatalogSha256") != expected):
@@ -166,7 +175,7 @@ class ValidatedCache:
         model = model if isinstance(model, str) and re.fullmatch(r"gemini-[\w.\-]{1,100}", model, re.ASCII) else None
         canonical = {"modelVersion": model, "candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps(value, ensure_ascii=False)}]}}]}
-        if self.contract in (compact_contract, claims_contract):
+        if self.contract in (compact_contract, claims_contract, crosspaper_contract):
             canonical.update(requestVersion=self.contract.VERSION, requestKey=key,
                 sourceCatalogSha256=self.contract.request_catalog(self.catalog)["source_catalog_sha256"])
         path = self.path(key)
@@ -197,6 +206,10 @@ class ExploratoryTransport(Transport):
         self.http_status, self.provider_model = None, None
         self.diagnostics = empty_diagnostics()
         self.authentication_error, self.owns_receipt = False, False
+        self.quarantine = None
+        if contract is crosspaper_contract:
+            from research.synthesis_quarantine import QuarantineStore
+            self.quarantine = QuarantineStore(self.receipt.parent / "quarantine", catalog, contract, self.input_key, api_key)
         def offline_only(*args, **kwargs):
             raise ProcessingError("Cache-only reporting cannot open an HTTP connection.")
         self.http_opener = opener or (build_opener(NoRedirects()).open if live else offline_only)
@@ -232,7 +245,8 @@ class ExploratoryTransport(Transport):
             raise ProcessingError("This exploratory attempt is already spent; automatic retries are forbidden.")
         def check(response):
             try:
-                parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
+                parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics,
+                    quarantine=self.quarantine.capture if self.quarantine and self.requests else None)
             finally:
                 # Metadata survives ALL local validation failures.
                 self.provider_model = self.diagnostics["provider_reported_model"]
@@ -265,14 +279,16 @@ def synthesize(catalog, transport, *, execution_mode):
             "Source quotation matching establishes location, not interpretation or author attribution.",
             "Suggested methodology and data access remain unverified. No literature verification search was performed.",
             "This result is excluded from trusted synthesis and approval workflows.", *catalog["warnings"]]}
-    if transport.contract in (compact_contract, claims_contract):
+    if transport.contract in (compact_contract, claims_contract, crosspaper_contract):
         result["source_aliases"] = transport.contract.aliases(catalog)
-    if transport.contract is claims_contract:
+    if transport.contract in (claims_contract, crosspaper_contract):
         result["citation_attachment"] = claims_contract.CITATION_ORIGIN
+    if transport.contract is crosspaper_contract:
+        result["paper_comparison_assembly"] = crosspaper_contract.PAPER_ORIGIN
     return result
 
 
-def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_contract):
+def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_contract, allow_exhausted=False):
     load_environment(env_file)
     if (not os.getenv("GEMINI_API_KEY", "").strip() or not free_confirmed
             or os.getenv("FREE_TIER_CONFIRMED", "false").lower() != "true"
@@ -290,7 +306,7 @@ def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_con
     receipt = directory / "attempt.json"
     if receipt.exists() or receipt.with_name("result.json").exists():
         raise ProcessingError("The separately authorized research attempt already has a receipt; no automatic repeat is allowed.")
-    if ledger.path.with_name(ledger.path.name + ".lock").exists() or before["gemini_attempts"] >= LIMITS["gemini_attempts"]:
+    if ledger.path.with_name(ledger.path.name + ".lock").exists() or (before["gemini_attempts"] >= LIMITS["gemini_attempts"] and not (allow_exhausted and contract is crosspaper_contract)):
         raise ProcessingError("The original request ledger is locked or exhausted.")
     cache = ValidatedCache(directory / "cache", catalog, os.environ["GEMINI_API_KEY"], contract=contract)
     cached = cache.cached(request_cache_key(URL, body=wire))
@@ -319,11 +335,12 @@ def write_exclusive(path, value):
 def main(argv=None, *, contract=legacy_contract, root=None):
     root = ROOT if root is None else Path(root)
     directory = storage_directory(root, contract)
-    is_compact = contract in (compact_contract, claims_contract)
-    report_prefix = "v3-" if contract is claims_contract else "v2-" if is_compact else ""
+    is_compact = contract in (compact_contract, claims_contract, crosspaper_contract)
+    report_prefix = "v4-" if contract is crosspaper_contract else "v3-" if contract is claims_contract else "v2-" if is_compact else ""
     approval_flag = {legacy_contract: "--approve-gemini-3-5-flash-lite-research",
         compact_contract: "--approve-gemini-3-5-flash-lite-v2-research",
-        claims_contract: "--approve-gemini-3-5-flash-lite-v3-research"}[contract]
+        claims_contract: "--approve-gemini-3-5-flash-lite-v3-research",
+        crosspaper_contract: "--approve-gemini-3-5-flash-lite-v4-research"}[contract]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("preflight", "run-once", "report"))
     parser.add_argument("--data-dir", type=Path, default=root / "data")
@@ -351,7 +368,8 @@ def main(argv=None, *, contract=legacy_contract, root=None):
                 if args.data_dir.resolve() != (root / "data").resolve() or args.papers.resolve() != (root / "data/benchmark-papers.json").resolve():
                     raise ProcessingError("The one-shot live test must use the original benchmark workspace and manifest.")
             catalog, cache, ledger, receipt, report, wire = prepare(root, args.data_dir, args.papers, args.env_file,
-                free_confirmed=args.confirm_free_tier_and_billing_disabled, contract=contract)
+                free_confirmed=args.confirm_free_tier_and_billing_disabled, contract=contract,
+                **({"allow_exhausted": args.command == "preflight"} if contract is crosspaper_contract else {}))
             if args.command == "preflight":
                 if is_compact:
                     report.update(status="prepared_offline_pending_separate_authorization", execution_enabled=False,
@@ -365,9 +383,18 @@ def main(argv=None, *, contract=legacy_contract, root=None):
                         alias_counts={k: len(v) for k, v in contract.aliases(catalog).items()},
                         source_catalog_sha256=contract.request_catalog(catalog)["source_catalog_sha256"],
                         source_catalog_lossless=True)
-                    if contract is claims_contract:
+                    if contract in (claims_contract, crosspaper_contract):
                         report["citation_attachment"] = claims_contract.CITATION_ORIGIN
                         report["model_selects_evidence_ids"] = False
+                    if contract is crosspaper_contract:
+                        available = report["remaining_gemini_attempts"] > 0
+                        report.update(budget_available=available, model_generates_paper_comparison=False,
+                            paper_comparison_assembly=crosspaper_contract.PAPER_ORIGIN,
+                            deterministic_paper_count=len(crosspaper_contract.paper_sections(catalog)),
+                            output_target_tokens=[2000, 4000],
+                            readiness_blockers=[] if available else ["request_allowance_exhausted"])
+                        if not available:
+                            report.update(status="prepared_offline_allowance_exhausted", technically_ready=False)
                 if args.show_request:
                     report["proposed_request"] = wire
                 print(json.dumps(report, ensure_ascii=False, indent=2))
