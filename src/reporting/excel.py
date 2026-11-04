@@ -109,6 +109,11 @@ def export_workbook(run, path):
         sheets["Segment review decisions"] = [["Paper ID", "Revision ID", "Reviewer", "Finalized", "Timestamp", "Original request and edits"]]
         for revision in run.get("segment_review_revisions", []):
             sheets["Segment review decisions"].append([revision["paper_id"], revision["revision_id"], revision["reviewer"], revision["approved"], revision["created_at"], revision["original_request"]])
+    return write_workbook(sheets, path)
+
+
+def write_workbook(sheets, path):
+    """Write reusable literal-cell sheets for trusted or explicitly exploratory exports."""
     types = Element("Types", xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
     SubElement(types, "Default", Extension="rels", ContentType="application/vnd.openxmlformats-package.relationships+xml")
     SubElement(types, "Default", Extension="xml", ContentType="application/xml")

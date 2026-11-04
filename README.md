@@ -41,6 +41,12 @@ never labeled completed Gemini analyses. The [benchmark integration guide](docs/
 documents offline import, quotation quarantine, review and HTML/Excel exports.
 Use `--workspace technical-evaluation` to return to the preserved technical dataset.
 
+An [exploratory cross-paper stage](docs/automated-research.md) can compare the four
+source-validated external drafts without individual-paper approval. Its read-only
+preflight is available as `python -m research.exploratory preflight --env-file .env
+--confirm-free-tier-and-billing-disabled`. The real synthesis request remains
+unexecuted and requires separate model-specific and research-content-sharing approval.
+
 **Reports → Open report** now opens a research-focused viewer inside the
 dashboard. Earlier snapshots are grouped under **Earlier versions**; **Export
 HTML** downloads a self-contained, printable report for sharing. Source hashes,
