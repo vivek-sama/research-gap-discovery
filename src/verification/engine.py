@@ -72,13 +72,13 @@ def classify_verification(candidate, assessments, coverage):
     return "uncertain", "Insufficient reviewed full-text evidence or incomplete search coverage. Metadata/abstract assessments remain provisional; unsuccessful searches do not establish novelty."
 
 
-def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False):
+def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False, cache_store=None):
     if not 1 <= max_queries <= 4 or not 1 <= max_studies <= 12:
         raise ProcessingError("Verification permits 1-4 queries and 1-12 assessed studies per candidate.")
     ident = candidate["candidate_id"]
     model_name = model.model if model else "no-model"
     cache_key = stable_id(candidate, queries, max_queries, max_studies, [s.name for s in sources], model_name)
-    cached = store.get("verification", ident, VERIFICATION_VERSION, cache_key)
+    cached = (cache_store or store).get("verification", ident, VERIFICATION_VERSION, cache_key)
     if cached and not refresh and (datetime.now(timezone.utc) - datetime.fromisoformat(cached["created_at"])).total_seconds() < 7 * 86400:
         return {**cached, "cache_hit": True}
     coverage = {"planned_queries": [], "queries_executed": [], "operations": [], "completed": 0, "failed": 0,

@@ -1,6 +1,7 @@
 """Compose persisted stages into a reproducible research run and local exports."""
 
 import time
+from copy import deepcopy
 
 from analysis.synthesis import SYNTHESIS_VERSION, synthesize
 from analysis.status import REVIEWED_STATUSES, latest_analysis, usable_analysis
@@ -10,6 +11,46 @@ from reporting.excel import export_workbook
 from reporting.html import render_report
 from verification.engine import VERIFICATION_VERSION, verify
 from .ranking import RUBRIC_VERSION, rank_candidates
+
+
+def exploratory_synthesis(result, catalog):
+    """Adapt validated V4 to the existing verification/ranking contract, never approve it."""
+    from analysis import exploratory_crosspaper as v4
+    from reporting.exploratory import validate_result
+    if result is not None and (validate_result(result) is not v4 or result["source_catalog"] != catalog):
+        raise ProcessingError("Exploratory workflow requires V4 and the exact current validated source catalog.")
+    source = deepcopy(catalog)
+    for claim in source["claims"].values():
+        original = claim["interpretation"]
+        claim.update(type="gap" if claim["role"] == "gaps" else claim["role"],
+            text=original.get("question", original.get("text")), gap_kind=original.get("kind"),
+            source_validation_status="source_quote_located_interpretation_pending", researcher_approved=False,
+            source_analysis_status="external_draft_not_pipeline_analysis")
+    candidates = []
+    for opportunity in result["synthesis"]["opportunities"] if result else []:
+        statements = [opportunity[k] for k in ("relationship", "established", "unanswered")]
+        counter = opportunity["potential_counterevidence"]
+        cids = list(dict.fromkeys(c for s in statements for c in s["claim_ids"]))
+        eids = list(dict.fromkeys(e for s in [*statements, *counter] for e in s["evidence_ids"]))
+        candidates.append({"candidate_id": opportunity["opportunity_id"], "question": opportunity["question"],
+            "relationship": "connection", "comparability": "unknown", "claim_ids": cids,
+            "counter_claim_ids": list(dict.fromkeys(c for s in counter for c in s["claim_ids"])),
+            "evidence_ids": eids, "source_paper_ids": opportunity["supporting_paper_ids"],
+            "supporting_evidence": [deepcopy(source["evidence"][e]) for e in eids],
+            "rationale": opportunity["relationship"]["text"], "uncertainty": opportunity["uncertainty"],
+            "origin": "exploratory_V4_inference_from_external_ChatGPT_drafts", "adequately_supported": True,
+            "source_gap_kinds": sorted({source["claims"][c]["gap_kind"] for c in cids if source["claims"][c]["gap_kind"]}),
+            "methodology_suggestions": opportunity["methodology"], "importance_basis": "exploratory",
+            "importance_reason": "Exploratory rubric baseline; academic importance has not been independently assessed. " + opportunity["relationship"]["text"],
+            "feasibility_basis": "unknown", "feasibility_reason": "Data access/resources remain unverified. AI proposal: " + opportunity["feasibility_reason"],
+            "exploratory_context": deepcopy(opportunity), "verification_queries": opportunity["verification_searches"],
+            "human_review_status": "pending", "verification_status": "uncertain",
+            "warnings": ["External source drafts and cross-paper inference are unapproved. Quote location does not establish meaning.",
+                "Importance and feasibility use conservative existing-rubric baselines until independently assessed."]})
+    return {"methodology_version": v4.VERSION, "prompt_version": v4.VERSION,
+        "model": result["requested_model"] if result else None, "catalog": source, "candidates": candidates,
+        "status": "validated_exploratory_pending_review" if result else "not_run",
+        "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions."]}
 
 
 def literature_records(discovery, analyses, verification):
@@ -33,7 +74,8 @@ def literature_records(discovery, analyses, verification):
 
 
 def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(), verification_approved=False,
-              max_verify=5, synthetic=False, refresh=False):
+              max_verify=5, synthetic=False, refresh=False, exploratory_result=None, exploratory_catalog=None,
+              external_reviews=(), execution_provenance=None, verification_cache_store=None):
     started = time.perf_counter()
     if not isinstance(topic, str) or not topic.strip() or not 0 <= max_verify <= 15:
         raise ProcessingError("Provide a topic and a verification limit between zero and fifteen.")
@@ -42,12 +84,15 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                 "Inaccessible/scanned PDFs and ambiguous reading order limit coverage.",
                 "AI interpretation, causal inference and source attribution require human review.",
                 "Apparent novelty is provisional; the entire literature has not been searched."]
-    try:
-        synthesis = synthesize(analyses, store, model=model, topic=topic)
-    except (ProcessingError, DiscoveryError) as exc:
-        warnings.append("Semantic synthesis did not complete: " + str(exc) + " Exact local grouping was retained instead.")
-        store.event("research_failure", topic, {"stage": "synthesis", "error": str(exc), "timestamp": now()})
-        synthesis = synthesize(analyses, store, topic=topic)
+    if exploratory_catalog is not None:
+        synthesis = exploratory_synthesis(exploratory_result, exploratory_catalog)
+    else:
+        try:
+            synthesis = synthesize(analyses, store, model=model, topic=topic)
+        except (ProcessingError, DiscoveryError) as exc:
+            warnings.append("Semantic synthesis did not complete: " + str(exc) + " Exact local grouping was retained instead.")
+            store.event("research_failure", topic, {"stage": "synthesis", "error": str(exc), "timestamp": now()})
+            synthesis = synthesize(analyses, store, topic=topic)
     verification = {}
     preliminary = rank_candidates(synthesis["candidates"], {}, store)
     order = {r["candidate_id"]: index for index, r in enumerate(preliminary)}
@@ -56,7 +101,12 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
         # Rejected candidates remain visible but never trigger new verification calls.
         rejected = preliminary[order[candidate["candidate_id"]]]["human_review_status"] == "rejected"
         existing = store.get("verification", candidate["candidate_id"])
-        if existing and not verification_approved:
+        if exploratory_catalog is not None:
+            verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
+                queries=candidate["verification_queries"] or None,
+                approved=verification_approved and index < max_verify and not rejected,
+                refresh=refresh, cache_store=verification_cache_store)
+        elif existing and not verification_approved:
             verification[candidate["candidate_id"]] = {**existing, "cache_hit": True}
         elif index < max_verify and not rejected and candidate["adequately_supported"]:
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
@@ -74,6 +124,11 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                     all_analyses.append(analysis)
                     known.add(study["paper_id"])
     papers = literature_records(discovery, all_analyses, verification)
+    if exploratory_catalog is not None:
+        source_papers = [{**p, "paper_id": pid, "analysis_scope": "external_draft_full_pdf" if p["extraction_status"] == "extracted" else "external_draft_partial_pdf",
+            "analysis_status": "external_draft_not_pipeline_analysis"} for pid, p in exploratory_catalog["papers"].items()]
+        ids = {p["paper_id"] for p in source_papers}
+        papers = [*source_papers, *(p for p in papers if p["paper_id"] not in ids)]
     metrics = {
         "papers_discovered": discovery.get("counts", {}).get("raw_hits", len(discovery.get("papers", []))),
         "unique_papers": len(papers),
@@ -94,7 +149,7 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
         "human_gap_precision": None, "human_gap_recall": None,
         "evidence_location_matches": len(synthesis["catalog"]["evidence"]),
     }
-    if not analyses:
+    if not analyses and not external_reviews:
         warnings.append("No individual paper analyses are available; no research questions were invented.")
     if discovery.get("status") in {"partial", "failed"}:
         warnings.append("Original discovery had provider failures; consult its retained search log.")
@@ -103,12 +158,34 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
               "verification": verification, "rankings": rankings, "metrics": metrics,
               "warnings": warnings + synthesis["warnings"],
               "method_versions": {"synthesis": SYNTHESIS_VERSION, "verification": VERIFICATION_VERSION, "ranking": RUBRIC_VERSION}}
+    if exploratory_catalog is not None:
+        provenance = execution_provenance or {"source_material": "stored_external_drafts", "synthesis": "saved_V4" if exploratory_result else "not_run", "verification": "compatible_cache_or_not_run"}
+        simulated = bool(exploratory_result and exploratory_result["execution_mode"] == "mocked") or provenance.get("verification") == "mocked"
+        result.update(external_reviews=list(external_reviews), exploratory_result=deepcopy(exploratory_result),
+            execution_provenance=provenance, contains_simulated_results=simulated,
+            execution_notice=("OFFLINE INTEGRATION DEMONSTRATION — real source records where available; synthesis and searches are simulated. Not completed academic research."
+                if simulated else "Provisional research working report — " + ("saved V4 synthesis; literature verification may remain unexecuted." if exploratory_result else "cross-paper synthesis and literature verification have not been executed.")),
+            api_usage={"real_http_requests": 0 if not verification_approved or provenance["verification"] == "mocked" else None,
+                "note": "Saved-data/offline orchestration is separate from the originating synthesis request. Verification execution is recorded explicitly."})
+        result["method_versions"]["synthesis"] = synthesis["methodology_version"]
+        for verification_record in verification.values():
+            verification_record["execution_mode"] = provenance["verification"]
+            if provenance["verification"] == "mocked":
+                verification_record["warnings"].append("SIMULATED search and assessment responses; no real literature verification.")
+                for operation in verification_record["coverage"]["operations"]:
+                    operation["simulated"] = True
     return store.save(result)
 
 
-def export_run(run, directory, *, excel=False):
+def export_run(run, directory, *, excel=False, academic=False):
     from pathlib import Path
     directory = Path(directory)
-    html = render_report(run, directory / "research-report.html")
+    if academic:
+        from reporting.research_report import report_document, standalone_html
+        directory.mkdir(parents=True, exist_ok=True)
+        html = directory / "research-report.html"
+        html.write_text(standalone_html(report_document(run)), encoding="utf-8")
+    else:
+        html = render_report(run, directory / "research-report.html")
     workbook = export_workbook(run, directory / "research-workbook.xlsx") if excel else None
     return {"html": str(html), "excel": str(workbook) if workbook else None}

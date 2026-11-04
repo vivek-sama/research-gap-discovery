@@ -84,6 +84,14 @@ def export_workbook(run, path):
             sheets["Individual gaps"].append([a["paper_id"], gap["gap_id"], gap["question"], gap["kind"], gap["reason_unanswered"], gap["validation_status"], gap["evidence"], a["status"], gap.get("review_revision_id")])
     for c in run["synthesis"]["candidates"]:
         sheets["Candidates"].append([c["candidate_id"], c["question"], c["relationship"], c["origin"], c["source_paper_ids"], c["rationale"], c["uncertainty"], c["methodology_suggestions"]])
+    if run.get("exploratory_result"):
+        sheets["Exploratory context"] = [["Candidate ID", "Established / unanswered / methods / data / counterevidence / original citations"]]
+        sheets["Exploratory context"].extend([[c["candidate_id"], c["exploratory_context"]] for c in run["synthesis"]["candidates"]])
+        sheets["Semantic comparisons"] = [["Relationship and original source citations"]]
+        sheets["Semantic comparisons"].extend([[r] for r in run["exploratory_result"]["synthesis"]["semantic_relationships"]])
+    if run.get("execution_provenance"):
+        sheets["Run metadata"].extend([["Execution notice", run["execution_notice"]], ["Execution provenance", run["execution_provenance"]],
+            ["Contains simulated results", run.get("contains_simulated_results", False)]])
     for ident, v in run["verification"].items():
         sheets["Verification"].append([ident, v["status"], v["reason"], v["coverage"], v["assessments"], v.get("errors", [])])
         for event in v["coverage"]["operations"]:

@@ -137,7 +137,13 @@ def report_document(run, *, topic=None):
     approved_q = sum(q["approved"] for q in questions)
     ranking = {r["candidate_id"]: r for r in run.get("rankings", [])}
     opportunities = []
-    for c in run.get("synthesis", {}).get("candidates", []):
+    all_candidates = run.get("synthesis", {}).get("candidates", [])
+    if run.get("execution_provenance"):
+        by_id = {c["candidate_id"]: c for c in all_candidates}
+        displayed = [by_id[r["candidate_id"]] for r in run.get("rankings", []) if r["priority_eligible"] and r["candidate_id"] in by_id][:5]
+    else:
+        displayed = all_candidates
+    for c in displayed:
         if len(set(c.get("source_paper_ids", []))) < 2:
             continue
         rank, verification = ranking.get(c["candidate_id"], {}), run.get("verification", {}).get(c["candidate_id"], {})
@@ -146,7 +152,15 @@ def report_document(run, *, topic=None):
             "verification": VERIFICATION.get(verification.get("status"), "Verification not recorded"),
             "scores": [{"label": label, "value": rank.get("scores", {}).get(key, {}).get("value"),
                         "reason": rank.get("scores", {}).get(key, {}).get("reason", "Not assessed")} for key, label in SCORE_LABELS.items()],
-            "papers": [papers[p]["title"] for p in c["source_paper_ids"] if p in papers], "evidence": _evidence(c.get("supporting_evidence", []))})
+            "papers": [papers[p]["title"] for p in c["source_paper_ids"] if p in papers], "evidence": _evidence(c.get("supporting_evidence", [])),
+            "research_context": c.get("exploratory_context", {}), "methodology": c.get("methodology_suggestions", "Not specified"),
+            "verification_assessments": [{"paper": papers.get(a["paper_id"], {}).get("title", a["paper_id"]),
+                "relationship": a["relationship"], "rationale": a["rationale"], "scope": a["scope"],
+                "provisional": a["provisional"], "evidence": _evidence(a["evidence"])} for a in verification.get("assessments", [])],
+            "verification_queries": verification.get("coverage", {}).get("planned_queries", []),
+            "search_operations": verification.get("coverage", {}).get("operations", []),
+            "verification_execution": verification.get("execution_mode", "saved_record"),
+            "verification_reason": verification.get("reason", "Not executed")})
     external_count = sum(bool(b.get("provenance")) for b in bundles.values())
     kind = "synthetic" if run.get("synthetic") else "research" if analyses or opportunities or external_count else "technical"
     title = {"synthetic": "Synthetic research demonstration", "technical": "Research evidence · technical evaluation", "research": "Research evidence and opportunities"}[kind]
@@ -158,24 +172,31 @@ def report_document(run, *, topic=None):
         summary.append(f"{external_count} papers include external ChatGPT-assisted drafts. These are not completed Gemini analyses; approval and literature verification are separate checks.")
     if not approved_q and not any(f["approved"] for f in findings):
         summary.append("No final researcher-approved conclusions are available. The interpretations below are material for review.")
+    if run.get("execution_notice"):
+        summary.insert(0, run["execution_notice"])
+    relationships = []
+    for relation in (run.get("exploratory_result") or {}).get("synthesis", {}).get("semantic_relationships", []):
+        relationships.append({"kind": relation["kind"], "explanation": relation["explanation"]["text"],
+            "comparability": relation["comparability"], "uncertainty": relation["uncertainty"],
+            "evidence": _evidence(relation["explanation"]["supporting_evidence"])})
     try:
         date_label = datetime.fromisoformat(run.get("created_at", "")).strftime("%b %d, %Y · %H:%M %Z")
     except (ValueError, TypeError):
         date_label = "Generation date not recorded"
     document = {"title": title, "topic": topic or run.get("topic", "Saved research"), "created_at": run.get("created_at"), "date_label": date_label,
-        "kind": kind, "state": state, "notice": "Provisional interpretations require source review. Quotation matching checks location, not meaning. Literature-wide novelty is not established.",
+        "kind": kind, "state": state, "notice": run.get("execution_notice", "Provisional interpretations require source review. Quotation matching checks location, not meaning. Literature-wide novelty is not established."),
         "summary": summary, "counts": {"papers": len(papers), "acquired_pdfs": acquired, "completed_ai_papers": completed_ai,
         "segment_papers": segment_papers, "saved_segments": saved_segments, "original_question_formulations": original_questions,
         "approved_questions": approved_q, "approved_findings": sum(f["approved"] for f in findings), "reviewed_papers": reviewed_papers},
         "papers": coverage, "findings": findings, "questions": questions,
         "context": [e for e in entries if e["role"] in {"research_objective", "limitations", "future_research"}],
-        "opportunities": opportunities, "methodology": ["This report presents a saved research snapshot. Opening or exporting it does not run analysis or contact research services.",
+        "opportunities": opportunities, "crosspaper_relationships": relationships, "methodology": ["This report presents a saved research snapshot. Opening or exporting it does not run analysis or contact research services.",
         "Source interpretations retain their saved quotations, physical PDF pages and explicit or inferred attribution. Researcher-approved interpretations are shown separately.",
         "Cross-paper opportunities and verification assessments appear only when present in saved results. Their scores are separate judgments, not probabilities."],
         "limitations": ["Coverage is limited to the papers and saved material in this snapshot; it is not an exhaustive literature review.",
         "Missing analyses remain missing. Partial or segment-derived interpretations do not establish completed full-paper analysis.",
         "Independent interpretation checks, benchmark evaluation and searches for answering studies remain necessary where not recorded."],
-        "technical_appendix": {"fields": _fields({"saved_run_id": run.get("run_id"), "original_run_topic": run.get("topic"), "method_versions": run.get("method_versions", {})}),
+        "technical_appendix": {"fields": _fields({"saved_run_id": run.get("run_id"), "original_run_topic": run.get("topic"), "method_versions": run.get("method_versions", {}), "execution_provenance": run.get("execution_provenance", {}), "api_usage": run.get("api_usage", {}), "all_candidate_classifications": [{"question": c["question"], "verification": run.get("verification", {}).get(c["candidate_id"], {}).get("status", "uncertain"), "review": ranking.get(c["candidate_id"], {}).get("human_review_status", "pending")} for c in all_candidates]}),
                                "papers": appendix, "warnings": list(dict.fromkeys(run.get("warnings", [])))}}
     document["history_group"] = stable_id(kind, sorted(papers))
     document["content_signature"] = stable_id(document["counts"], coverage, entries, opportunities)
@@ -188,7 +209,32 @@ def _citation(entry):
 
 
 def _passages(values):
-    return "".join(f'<blockquote>{h(e["quote"])}<footer>Physical PDF page {h(e["page_number"])} · {h(e["location_status"])}</footer></blockquote>' for e in values)
+    return "".join(f'<blockquote>{h(e["quote"])}<footer>{"Physical PDF page " + h(e["page_number"]) if e["page_number"] is not None else "Abstract or metadata; no PDF page"} - {h(e["location_status"])}</footer></blockquote>' for e in values)
+
+
+def _opportunity_details(opportunity):
+    context = opportunity.get("research_context", {})
+    output = ''
+    for field, label in (("established", "What the source papers appear to establish"), ("unanswered", "What remains unanswered")):
+        if context.get(field):
+            output += f'<h4>{label}</h4><p>{h(context[field]["text"])}</p>'
+    output += f'<h4>Proposed methodology</h4><p>{h(opportunity.get("methodology", "Not specified"))}</p>'
+    for field, label in (("data_requirements", "Required data (access unverified)"), ("feasibility_reason", "Feasibility considerations"),
+                         ("counterevidence_limitations", "Limits of the source-corpus counterevidence")):
+        if context.get(field):
+            output += f'<h4>{label}</h4><p>{h(context[field])}</p>'
+    for counter in context.get("potential_counterevidence", []):
+        output += f'<h4>Potential counterevidence from source papers</h4><p>{h(counter["text"])}</p>' + _passages(_evidence(counter.get("supporting_evidence", [])))
+    output += '<h4>Independent literature verification</h4><p>' + h(opportunity.get("verification_reason", "Not executed")) + '</p>'
+    if opportunity.get("verification_execution") == "mocked":
+        output += '<p class="badge provisional">SIMULATED search results and model assessments; not real verification.</p>'
+    for assessment in opportunity.get("verification_assessments", []):
+        output += f'<p><strong>{h(assessment["paper"])}</strong> - {h(assessment["relationship"])} - {h(assessment["scope"])} - {"Provisional assessment" if assessment["provisional"] else "Full-text quote located; interpretation needs review"}</p><p>{h(assessment["rationale"])}</p>' + _passages(assessment["evidence"])
+    queries = opportunity.get("verification_queries", []) or context.get("verification_searches", [])
+    output += '<details><summary>Verification queries and search coverage</summary><ul>' + ''.join('<li>' + h(q) + '</li>' for q in queries) + '</ul>'
+    operations = opportunity.get("search_operations", [])
+    output += ''.join(f'<p>{h(o["timestamp"])} - {h(o["provider"])} - {h(o["kind"])} - {h(o["status"])} {"SIMULATED" if o.get("simulated") else ""}</p>' for o in operations) or '<p>No search operations recorded; suggested queries have not been executed.</p>'
+    return output + '</details>'
 
 
 def _card(entry):
@@ -213,7 +259,8 @@ def standalone_html(document):
                (count["original_question_formulations"], "Source question formulations"), (count["approved_questions"], "Approved questions")]
     coverage = "".join(f'''<article class="report-card"><span class="badge">{h(p['status'])}</span><h3>{h(p['title'])}</h3><p>{h(', '.join(p['authors']) or 'Authors not recorded')} · {h(p['year'])}</p>
 <p>{link('https://doi.org/' + p['doi'], 'DOI ' + p['doi']) if p.get('doi') else 'DOI not recorded'} {' '.join(link(url, 'Source') for url in p['source_urls'])}</p><p>{h(p['pdf_status'])} · {p['saved_segments']} saved segments</p><p class="muted">{h(p['note'])}</p></article>''' for p in d["papers"])
-    opportunities = "".join(f'<article class="report-card"><div class="labels"><span class="badge">{h(o["review_status"])}</span><span class="badge">{h(o["verification"])}</span></div><h3>{h(o["question"])}</h3><p>{h(o["rationale"])}</p><ul>{"".join("<li>" + h(p) + "</li>" for p in o["papers"])}</ul><div class="scores">{"".join("<div><strong>" + h(s["label"]) + "</strong><p>" + h(str(s["value"]) + " / 5" if s["value"] is not None else "Not assessed") + "</p><small>" + h(s["reason"]) + "</small></div>" for s in o["scores"])}</div>{_passages(o["evidence"])}<p class="muted">{h(o["uncertainty"])}</p></article>' for o in d["opportunities"])
+    opportunities = "".join(f'<article class="report-card"><div class="labels"><span class="badge">{h(o["review_status"])}</span><span class="badge">{h(o["verification"])}</span></div><h3>{h(o["question"])}</h3><p>{h(o["rationale"])}</p><ul>{"".join("<li>" + h(p) + "</li>" for p in o["papers"])}</ul><div class="scores">{"".join("<div><strong>" + h(s["label"]) + "</strong><p>" + h(str(s["value"]) + " / 5" if s["value"] is not None else "Not assessed") + "</p><small>" + h(s["reason"]) + "</small></div>" for s in o["scores"])}</div>{_passages(o["evidence"])}{_opportunity_details(o)}<p class="muted">{h(o["uncertainty"])}</p></article>' for o in d["opportunities"])
+    relationships = ''.join(f'<article class="report-card"><span class="badge provisional">Proposed semantic relationship - review pending</span><h3>{h(r["kind"].replace("_", " "))}</h3><p>{h(r["explanation"])}</p><p>{h(r["comparability"])} - {h(r["uncertainty"])}</p>{_passages(r["evidence"])}</article>' for r in d.get("crosspaper_relationships", []))
     content = f'''<header><div class="eyebrow">Research Gap Discovery · {'SYNTHETIC DEMONSTRATION' if d['kind'] == 'synthetic' else 'Academic research working report'}</div><h1>{h(d['title'])}</h1><p class="topic">{h(d['topic'])}</p><p class="muted">Generated: {h(d['date_label'])}</p><span class="badge provisional">{h(d['state'])}</span></header>
 <div class="notice">{h(d['notice'])}</div><nav aria-label="Report sections"><a href="#summary">Summary</a><a href="#coverage">Paper coverage</a><a href="#findings">Findings</a><a href="#questions">Questions</a><a href="#opportunities">Opportunities</a></nav>
 <section id="summary"><h2>Executive summary</h2><div class="metrics">{''.join(f'<div><strong>{v}</strong><span>{h(l)}</span></div>' for v,l in metrics)}</div>{''.join('<p>'+h(t)+'</p>' for t in d['summary'])}</section>
@@ -221,6 +268,7 @@ def standalone_html(document):
 <section id="findings"><h2>Key findings and interpretations</h2><p class="muted">Approval status is shown on each interpretation.</p>{''.join(_card(e) for e in d['findings']) or '<div class="empty">No findings are recorded in this snapshot.</div>'}</section>
 <section id="questions"><h2>Candidate research questions</h2><p class="muted">These formulations do not establish distinct or literature-wide research gaps. Academic importance has not been independently established.</p>{''.join(_card(e) for e in d['questions']) or '<div class="empty">No candidate questions are recorded in this snapshot.</div>'}</section>
 <section><h2>Research objectives and study limitations</h2><details><summary>Read saved objectives, limitations and future directions</summary>{''.join(_card(e) for e in d['context']) or '<p>No additional interpretations recorded.</p>'}</details></section>
+<section><h2>Cross-paper relationships</h2>{relationships or '<p>No completed semantic cross-paper synthesis is recorded.</p>'}</section>
 <section id="opportunities"><h2>Research opportunities</h2>{opportunities or '<div class="empty"><strong>No approved research opportunities are available in this snapshot.</strong><p>Review source interpretations and complete cross-paper assessment and literature verification before drawing broader conclusions.</p></div>'}</section>
 <section><h2>Methodology</h2>{''.join('<p>'+h(t)+'</p>' for t in d['methodology'])}</section><section><h2>Limitations</h2><ul>{''.join('<li>'+h(t)+'</li>' for t in d['limitations'])}</ul></section>
 <details class="technical-appendix"><summary>Technical Appendix · source and processing audit</summary>{_audit(d['technical_appendix'])}{''.join('<h3>'+h(p['paper_title'])+'</h3>'+_audit(p) for p in d['technical_appendix']['papers'])}</details>

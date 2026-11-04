@@ -1,5 +1,23 @@
 # Research Gap Discovery Pipeline
 
+## Complete the benchmark research workflow
+
+The [end-to-end guide](docs/end-to-end-research.md) audits the existing engine and
+connects source-validated external drafts and saved V4 results to literature
+verification, four separate scores, and one consolidated HTML/Excel/JSON report.
+From the repository root with `PYTHONPATH=src`, run
+`python -m research.end_to_end report` for an honest working snapshot, or
+`python -m research.end_to_end demo` for a clearly labeled offline integration
+demonstration using real source records and simulated synthesis/searches.
+Both commands make zero live research API calls and create new report directories.
+
+The original request ledger remains exhausted at **18/18**. One separate V4
+evaluation is prepared under `data/v4-evaluation-1/` with **0/1 used**, an exact
+request key, and explicit model/sharing/free-tier approval gates. It has not been
+executed. See the guide before separately authorizing that request. No real
+cross-paper synthesis or independent literature verification is claimed by the
+offline demonstration.
+
 **Status:** Discovery, individual-paper analysis, cross-paper synthesis, bounded counterevidence verification, separate research-opportunity scoring, human review, and local HTML/Excel exports are implemented. Real research accuracy still requires the original benchmark papers and independent human annotations.
 
 ## Start the local research dashboard

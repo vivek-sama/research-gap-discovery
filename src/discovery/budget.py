@@ -1,6 +1,7 @@
 """Reserve approved HTTP attempts durably before sending; never resets a ledger."""
 
 import json
+import os
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -44,7 +45,10 @@ class AttemptLedger:
                 data.setdefault("attempt_history", []).append({"counter": field, "used": data[field],
                     "reserved_at": datetime.now(timezone.utc).isoformat()})
                 temporary = self.path.with_name(self.path.name + ".tmp")
-                temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                with temporary.open("w", encoding="utf-8") as file:
+                    json.dump(data, file, indent=2)
+                    file.flush()
+                    os.fsync(file.fileno())
                 temporary.replace(self.path)
         finally:
             lock_path.unlink()
