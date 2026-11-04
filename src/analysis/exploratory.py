@@ -135,104 +135,150 @@ def build_catalog(store, manifest):
             "warnings": list(dict.fromkeys(warnings)), "synthetic": synthetic.pop(), "source_status": "external_chatgpt_drafts_unapproved"}
 
 
-def check_schema(value, schema, *, depth=0):
+class ValidationIssue(ProcessingError):
+    """Only developer-defined categories/paths, never source text, reach diagnostics."""
+    def __init__(self, category, path, message):
+        super().__init__(message)
+        self.category, self.path = category, path
+
+
+def check_schema(value, schema, *, depth=0, path="$"):
     """Strict local schema validation; no dependency or acceptance of extra fields."""
     if depth > 20:
-        raise ProcessingError("Exploratory JSON is nested too deeply.")
+        raise ValidationIssue("schema_depth", path, "Exploratory JSON is nested too deeply.")
     kind = schema["type"]
     if kind == "OBJECT":
-        if not isinstance(value, dict) or set(value) != set(schema["properties"]):
-            raise ProcessingError("Exploratory response has missing or unsupported fields.")
+        if not isinstance(value, dict):
+            raise ValidationIssue("schema_type", path, "Exploratory response needs an object.")
+        for name in schema["properties"]:
+            if name not in value:
+                raise ValidationIssue("schema_missing_field", path + "." + name, "Exploratory response has missing fields.")
+        if set(value) != set(schema["properties"]):
+            # Do not echo an untrusted extra key into a diagnostic path.
+            raise ValidationIssue("schema_extra_field", path, "Exploratory response has unsupported fields.")
         for name, child in schema["properties"].items():
-            check_schema(value[name], child, depth=depth + 1)
+            check_schema(value[name], child, depth=depth + 1, path=path + "." + name)
     elif kind == "ARRAY":
         if not isinstance(value, list) or len(value) > 24:
-            raise ProcessingError("Exploratory response list exceeds its bound.")
-        for item in value:
-            check_schema(item, schema["items"], depth=depth + 1)
+            raise ValidationIssue("schema_array", path, "Exploratory response list exceeds its bound.")
+        for index, item in enumerate(value):
+            check_schema(item, schema["items"], depth=depth + 1, path=f"{path}[{index}]")
     elif kind == "STRING":
         if not isinstance(value, str) or not value.strip() or len(value) > 3000 or ("enum" in schema and value not in schema["enum"]):
-            raise ProcessingError("Exploratory response contains invalid text or classification.")
+            raise ValidationIssue("schema_text", path, "Exploratory response contains invalid text or classification.")
 
 
 def normalized(value):
     return " ".join(re.findall(r"\w+", value.casefold()))
 
 
+def support(statement, catalog, *, path="$", multiple=False, own_paper=None, gaps_only=False):
+    cids, eids = statement["claim_ids"], statement["evidence_ids"]
+    if not cids or not eids or len(cids) > 12 or len(eids) > 18 or len(cids) != len(set(cids)) or len(eids) != len(set(eids)):
+        raise ValidationIssue("invalid_source_references", path, "Cited statements need bounded, unique source references.")
+    if any(cid not in catalog["claims"] for cid in cids) or any(eid not in catalog["evidence"] for eid in eids):
+        raise ValidationIssue("unknown_source_id", path, "Exploratory response references unknown or quarantined source IDs.")
+    selected = [catalog["claims"][cid] for cid in cids]
+    associated = {eid for c in selected for eid in c["evidence_ids"]}
+    if not set(eids) <= associated or any(not set(c["evidence_ids"]) & set(eids) for c in selected):
+        raise ValidationIssue("evidence_relationship", path, "Supporting evidence does not belong to every cited claim.")
+    pids = {c["paper_id"] for c in selected}
+    if pids != {catalog["evidence"][eid]["paper_id"] for eid in eids} or (multiple and len(pids) < 2):
+        raise ValidationIssue("cross_paper_support", path, "Cross-paper statements require located evidence from at least two distinct papers.")
+    if own_paper and pids != {own_paper}:
+        raise ValidationIssue("wrong_paper", path, "A paper comparison cites a different paper.")
+    if gaps_only and any(c["role"] != "gaps" for c in selected):
+        raise ValidationIssue("question_role", path, "Question overlaps must reference original candidate questions.")
+    return sorted(pids)
+
+
+def validate_academic_prose(value, catalog):
+    # Called only after strict schema validation, so keys in paths are trusted fields.
+    known_ids = set(catalog["papers"]) | set(catalog["claims"]) | set(catalog["evidence"])
+    known_dois = {p["doi"].casefold() for p in catalog["papers"].values() if p.get("doi")}
+    def walk(item, path):
+        if isinstance(item, dict):
+            for field, child in item.items():
+                walk(child, path + "." + field)
+        elif isinstance(item, list):
+            for i, child in enumerate(item):
+                walk(child, f"{path}[{i}]")
+        elif isinstance(item, str):
+            if FIELD_CLAIM.search(item):
+                raise ValidationIssue("unverified_novelty", path, "Field-wide novelty or absence claims cannot be accepted as exploratory conclusions.")
+            if any(ident not in known_ids for ident in re.findall(r"(?:external-claim|paper|evidence)-[a-f0-9]{32}", item)):
+                raise ValidationIssue("unknown_source_id", path, "Exploratory prose includes an unknown source identifier.")
+            for doi in re.findall(r'10\.\d{4,9}/[^\s"<>]+', item):
+                if doi.rstrip(".,;)").casefold() not in known_dois:
+                    raise ValidationIssue("unknown_citation", path, "Exploratory prose includes an unknown DOI citation.")
+    walk(value, "$")
+
+
 def validate_synthesis(value, catalog):
     check_schema(value, SCHEMA)
+    path = "$"
+    def cited(statement, **kwargs):
+        return support(statement, catalog, path=path, **kwargs)
     bounds = {"paper_comparison": 4, "main_themes": 8, "semantic_relationships": 16, "overlapping_questions": 8,
               "opportunities": 5, "unverified_claims": 12, "limitations": 12, "recommended_verification_searches": 10}
     if any(len(value[k]) > limit for k, limit in bounds.items()):
-        raise ProcessingError("Exploratory synthesis exceeds its response bounds.")
-    if FIELD_CLAIM.search(json.dumps(value, ensure_ascii=False)):
-        raise ProcessingError("Field-wide novelty or absence claims cannot be accepted as exploratory conclusions.")
-    known_ids = set(catalog["papers"]) | set(catalog["claims"]) | set(catalog["evidence"])
-    if any(ident not in known_ids for ident in re.findall(r"(?:external-claim|paper|evidence)-[a-f0-9]{32}", json.dumps(value))):
-        raise ProcessingError("Exploratory prose includes an unknown source identifier.")
-    known_dois = {p["doi"].casefold() for p in catalog["papers"].values() if p.get("doi")}
-    for doi in re.findall(r"10\.\d{4,9}/[^\s\"<>]+", json.dumps(value, ensure_ascii=False)):
-        if doi.rstrip(".,;)").casefold() not in known_dois:
-            raise ProcessingError("Exploratory prose includes an unknown DOI citation.")
-
-    def support(statement, *, multiple=False, own_paper=None, gaps_only=False):
-        cids, eids = statement["claim_ids"], statement["evidence_ids"]
-        if not cids or not eids or len(cids) > 12 or len(eids) > 18 or len(cids) != len(set(cids)) or len(eids) != len(set(eids)):
-            raise ProcessingError("Cited statements need bounded, unique source references.")
-        if any(cid not in catalog["claims"] for cid in cids) or any(eid not in catalog["evidence"] for eid in eids):
-            raise ProcessingError("Exploratory response references unknown or quarantined source IDs.")
-        selected = [catalog["claims"][cid] for cid in cids]
-        associated = {eid for c in selected for eid in c["evidence_ids"]}
-        if not set(eids) <= associated or any(not set(c["evidence_ids"]) & set(eids) for c in selected):
-            raise ProcessingError("Supporting evidence does not belong to every cited claim.")
-        pids = {c["paper_id"] for c in selected}
-        if pids != {catalog["evidence"][eid]["paper_id"] for eid in eids} or (multiple and len(pids) < 2):
-            raise ProcessingError("Cross-paper statements require located evidence from at least two distinct papers.")
-        if own_paper and pids != {own_paper}:
-            raise ProcessingError("A paper comparison cites a different paper.")
-        if gaps_only and any(c["role"] != "gaps" for c in selected):
-            raise ProcessingError("Question overlaps must reference original candidate questions.")
-        return sorted(pids)
+        raise ValidationIssue("response_bounds", path, "Exploratory synthesis exceeds its response bounds.")
+    validate_academic_prose(value, catalog)
 
     comparisons = value["paper_comparison"]
     if len(comparisons) != 4 or {c["paper_id"] for c in comparisons} != set(catalog["papers"]):
-        raise ProcessingError("The response must compare all four source papers exactly once.")
-    for comparison in comparisons:
+        raise ValidationIssue("paper_coverage", path, "The response must compare all four source papers exactly once.")
+    for i, comparison in enumerate(comparisons):
         for field in ("summary", "methods_and_data", "ai_approach", "limitations"):
-            support(comparison[field], own_paper=comparison["paper_id"])
-    for theme in value["main_themes"]:
-        support(theme, multiple=True)
+            path = f"$.paper_comparison[{i}].{field}"
+            cited(comparison[field], own_paper=comparison["paper_id"])
+    for i, theme in enumerate(value["main_themes"]):
+        path = f"$.main_themes[{i}]"
+        cited(theme, multiple=True)
     seen = set()
-    for relation in value["semantic_relationships"]:
-        support(relation["explanation"], multiple=True)
+    for i, relation in enumerate(value["semantic_relationships"]):
+        path = f"$.semantic_relationships[{i}].explanation"
+        cited(relation["explanation"], multiple=True)
         key = (relation["kind"], normalized(relation["explanation"]["text"]), tuple(sorted(relation["explanation"]["claim_ids"])))
         if key in seen:
-            raise ProcessingError("Duplicate semantic relationships require consolidation.")
+            raise ValidationIssue("duplicate_relationship", path, "Duplicate semantic relationships require consolidation.")
         seen.add(key)
     seen = set()
-    for overlap in value["overlapping_questions"]:
-        support(overlap, multiple=True, gaps_only=True)
+    for i, overlap in enumerate(value["overlapping_questions"]):
+        path = f"$.overlapping_questions[{i}]"
+        cited(overlap, multiple=True, gaps_only=True)
         key = tuple(sorted(overlap["claim_ids"]))
         if key in seen:
-            raise ProcessingError("Duplicate question-overlap groups are not accepted.")
+            raise ValidationIssue("duplicate_overlap", path, "Duplicate question-overlap groups are not accepted.")
         seen.add(key)
-    seen = set()
     result = deepcopy(value)
-    for opportunity in result["opportunities"]:
+    result["opportunities"] = validate_opportunities(value["opportunities"], catalog)
+    return result
+
+
+def validate_opportunities(opportunities, catalog):
+    path = "$.opportunities"
+    def cited(statement, **kwargs):
+        return support(statement, catalog, path=path, **kwargs)
+    seen = set()
+    result = deepcopy(opportunities)
+    for i, opportunity in enumerate(result):
+        path = f"$.opportunities[{i}].question"
         key = normalized(opportunity["question"])
         if key in seen:
-            raise ProcessingError("Duplicate opportunity wording requires consolidation; no automatic merge was made.")
+            raise ValidationIssue("duplicate_question", path, "Duplicate opportunity wording requires consolidation; no automatic merge was made.")
         seen.add(key)
-        pids = support(opportunity["relationship"], multiple=True)
-        support(opportunity["established"])
-        support(opportunity["unanswered"])
-        for counter in opportunity["potential_counterevidence"]:
-            support(counter)
-        all_statements = [opportunity["established"], opportunity["unanswered"], *opportunity["potential_counterevidence"]]
-        if any(not set(support(s)) <= set(pids) for s in all_statements):
-            raise ProcessingError("Opportunity discussion must stay within its declared supporting papers.")
-        if len(opportunity["potential_counterevidence"]) > 4 or len(opportunity["verification_searches"]) > 4:
-            raise ProcessingError("Opportunity counterevidence/search list exceeds its bound.")
+        path = f"$.opportunities[{i}].relationship"
+        pids = cited(opportunity["relationship"], multiple=True)
+        discussions = [(f"$.opportunities[{i}].{field}", opportunity[field]) for field in ("established", "unanswered")]
+        discussions.extend((f"$.opportunities[{i}].potential_counterevidence[{j}]", counter)
+                           for j, counter in enumerate(opportunity["potential_counterevidence"]))
+        for path, statement in discussions:
+            if not set(cited(statement)) <= set(pids):
+                raise ValidationIssue("opportunity_paper_scope", path, "Opportunity discussion must stay within its declared supporting papers.")
+        for field in ("potential_counterevidence", "verification_searches"):
+            if len(opportunity[field]) > 4:
+                raise ValidationIssue("response_bounds", f"$.opportunities[{i}].{field}", "Opportunity counterevidence/search list exceeds its bound.")
         opportunity.update(opportunity_id="exploratory-" + stable_id(key, opportunity["relationship"]["claim_ids"]),
             supporting_paper_ids=pids, supporting_evidence=[deepcopy(catalog["evidence"][e]) for e in opportunity["relationship"]["evidence_ids"]],
             human_review_status="pending", literature_verification_status="not_performed")

@@ -12,6 +12,10 @@ from urllib.error import HTTPError
 from urllib.request import build_opener
 from uuid import uuid4
 
+from analysis import exploratory as legacy_contract
+from analysis.exploratory import ValidationIssue, check_schema
+from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
+
 from analysis.exploratory import (INSTRUCTION, LABEL, MODEL, SCHEMA, STATUS, VERSION, build_catalog, validate_synthesis)
 from analysis.external import read_document
 from discovery.budget import AttemptLedger
@@ -46,29 +50,60 @@ def strict_json(text):
         raise ProcessingError("Model output is malformed or excessively nested JSON.") from None
 
 
-def parse_provider(response, catalog, api_key=""):
+def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, diagnostics=None):
+    diagnostics = diagnostics if diagnostics is not None else empty_diagnostics()
     try:
+        if not isinstance(response, dict):
+            raise failed(diagnostics, "provider_envelope", "$")
+        metadata(response, diagnostics, api_key)
         if api_key and api_key in json.dumps(response, ensure_ascii=False):
-            raise ProcessingError("Provider output failed the private-credential exclusion check.")
-        candidates = response["candidates"]
-        if len(candidates) != 1 or candidates[0].get("finishReason") != "STOP":
-            raise ProcessingError("Exploratory model output was blocked, truncated or incomplete.")
+            raise failed(diagnostics, "credential_echo", "$")
+        candidates = response.get("candidates")
+        if not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict):
+            raise failed(diagnostics, "provider_candidates", "$.candidates")
+        finish = candidates[0].get("finishReason")
+        if finish == "MAX_TOKENS":
+            raise failed(diagnostics, "output_truncated", "$.candidates[0].finishReason")
+        if finish != "STOP":
+            raise failed(diagnostics, "output_incomplete_or_blocked", "$.candidates[0].finishReason")
         raw = "".join(p["text"] for p in candidates[0]["content"]["parts"] if "text" in p and not p.get("thought"))
-        value = strict_json(raw)
-        return value, validate_synthesis(value, catalog)
+        diagnostics["output_text_length"] = len(raw)
+        try:
+            value = strict_json(raw)
+        except ProcessingError:
+            diagnostics["json_parsing_succeeded"] = False
+            raise failed(diagnostics, "malformed_json", "$") from None
+        diagnostics["json_parsing_succeeded"] = True
+        try:
+            check_schema(value, contract.SCHEMA)
+        except ValidationIssue as exc:
+            diagnostics["structural_schema_validation_succeeded"] = False
+            raise failed(diagnostics, exc.category, exc.path) from None
+        diagnostics["structural_schema_validation_succeeded"] = True
+        try:
+            validated = contract.validate_synthesis(value, catalog)
+        except ValidationIssue as exc:
+            diagnostics["academic_evidence_validation_succeeded"] = False
+            raise failed(diagnostics, exc.category, exc.path) from None
+        except ProcessingError:
+            diagnostics["academic_evidence_validation_succeeded"] = False
+            raise failed(diagnostics, "academic_validation", "$") from None
+        diagnostics["academic_evidence_validation_succeeded"] = True
+        return value, validated
     except (KeyError, IndexError, TypeError, AttributeError, RecursionError):
-        raise ProcessingError("Provider response has invalid structured-output metadata.") from None
+        raise failed(diagnostics, "provider_envelope", "$.candidates") from None
 
 
-def generate(client, catalog):
-    return client.generate(VERSION, INSTRUCTION, catalog, SCHEMA, max_output_tokens=MAX_OUTPUT_TOKENS)
+def generate(client, catalog, *, contract=legacy_contract):
+    payload = contract.request_catalog(catalog) if hasattr(contract, "request_catalog") else catalog
+    return client.generate(contract.VERSION, contract.INSTRUCTION, payload, contract.SCHEMA, max_output_tokens=MAX_OUTPUT_TOKENS)
 
 
 class PreviewCaptured(Exception):
     pass
 
 
-def request_body(catalog):
+def request_body(catalog, *, contract=legacy_contract):
     class Preview:
         def request(self, url, *, headers, body):
             self.body = body
@@ -76,7 +111,7 @@ def request_body(catalog):
     preview = Preview()
     try:
         generate(JSONModel(preview, "offline-construction-only", MODEL, approved=True,
-                           sharing_authorized=True, free_tier_confirmed=True), catalog)
+                           sharing_authorized=True, free_tier_confirmed=True), catalog, contract=contract)
     except PreviewCaptured:
         pass
     return preview.body
@@ -84,8 +119,10 @@ def request_body(catalog):
 
 class ValidatedCache:
     """Isolated immutable JSON cache. Reads and writes revalidate the whole result."""
-    def __init__(self, directory, catalog, api_key=""):
+    def __init__(self, directory, catalog, api_key="", *, contract=legacy_contract):
+        self.contract = contract
         self.directory, self.catalog, self.api_key = Path(directory), catalog, api_key
+        self.diagnostics = empty_diagnostics()
 
     def path(self, key):
         if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
@@ -96,12 +133,16 @@ class ValidatedCache:
         path = self.path(key)
         if not path.exists():
             return None
-        response = read_document(path)
-        parse_provider(response, self.catalog, self.api_key)
+        self.diagnostics = empty_diagnostics()
+        try:
+            response = read_document(path)
+        except ProcessingError:
+            raise failed(self.diagnostics, "invalid_cache_json", "$") from None
+        parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
         return response
 
     def cache(self, key, response):
-        value, _ = parse_provider(response, self.catalog, self.api_key)
+        value, _ = parse_provider(response, self.catalog, self.api_key, contract=self.contract)
         # Persist only validated final JSON and sanitized observed model identity,
         # never thought content, credentials or arbitrary provider metadata.
         model = response.get("modelVersion")
@@ -122,15 +163,19 @@ class ValidatedCache:
 
 class ExploratoryTransport(Transport):
     """One exact prepared request, full validation before cache insertion, no retries."""
-    def __init__(self, cache, catalog, api_key, receipt, *, ledger=None, live=False, recheck=None, opener=None):
+    def __init__(self, cache, catalog, api_key, receipt, *, ledger=None, live=False, recheck=None, opener=None, contract=legacy_contract):
+        self.contract = contract
+        if cache.contract.VERSION != contract.VERSION:
+            raise ProcessingError("Cache and request contracts differ.")
         self.catalog, self.api_key, self.receipt = catalog, api_key, Path(receipt)
         self.ledger, self.recheck = ledger, recheck
-        self.expected = request_body(catalog)
+        self.expected = request_body(catalog, contract=contract)
         self.wire_expected = wire_body(self.expected, FLASH_LITE_PROFILE)
         if len(json.dumps(self.wire_expected).encode()) > MAX_REQUEST_BYTES:
             raise ProcessingError("The complete exploratory request exceeds its bound; sources were not truncated.")
         self.input_key = digest(json.dumps(self.wire_expected).encode())
         self.http_status, self.provider_model = None, None
+        self.diagnostics = empty_diagnostics()
         self.authentication_error, self.owns_receipt = False, False
         def offline_only(*args, **kwargs):
             raise ProcessingError("Cache-only reporting cannot open an HTTP connection.")
@@ -147,7 +192,7 @@ class ExploratoryTransport(Transport):
         with self.receipt.open("x", encoding="utf-8") as file:
             self.owns_receipt = True
             json.dump({"status": "attempt_intent", "requested_model": MODEL, "input_key": self.input_key,
-                       "created_at": now(), "researcher_approval": False}, file)
+                       "created_at": now(), "researcher_approval": False, "request_version": self.contract.VERSION}, file)
             file.flush(); os.fsync(file.fileno())
         self.ledger.consume("gemini_attempts")
 
@@ -166,58 +211,72 @@ class ExploratoryTransport(Transport):
         if self.requests:
             raise ProcessingError("This exploratory attempt is already spent; automatic retries are forbidden.")
         def check(response):
-            parse_provider(response, self.catalog, self.api_key)
-            model = response.get("modelVersion")
-            self.provider_model = model if isinstance(model, str) and re.fullmatch(r"gemini-[\w.\-]{1,100}", model, re.ASCII) else None
-        return super().request(url, headers=headers, body=self.wire_expected, validator=check)
+            try:
+                parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
+            finally:
+                # Metadata survives ALL local validation failures.
+                self.provider_model = self.diagnostics["provider_reported_model"]
+        try:
+            return super().request(url, headers=headers, body=self.wire_expected, validator=check)
+        except ValidationIssue:
+            if self.diagnostics["validation_error_category"] is None and self.store.diagnostics["validation_error_category"]:
+                self.diagnostics = deepcopy(self.store.diagnostics)
+                self.provider_model = self.diagnostics["provider_reported_model"]
+            raise
+        except DiscoveryError as exc:
+            if exc.code == "invalid_json":
+                self.diagnostics.update(validation_error_category="malformed_provider_json", validation_field_path="$")
+            raise
+
 
 
 def synthesize(catalog, transport, *, execution_mode):
     if execution_mode not in {"live", "mocked", "cached"}:
         raise ProcessingError("Exploratory execution provenance must be explicit.")
     value = generate(JSONModel(transport, transport.api_key, MODEL, approved=True,
-                              sharing_authorized=True, free_tier_confirmed=True), catalog)
-    validated = validate_synthesis(value, catalog)
-    return {"schema_version": 1, "version": VERSION, "status": STATUS, "label": LABEL,
+                              sharing_authorized=True, free_tier_confirmed=True), catalog, contract=transport.contract)
+    validated = transport.contract.validate_synthesis(value, catalog)
+    return {"schema_version": 1, "version": transport.contract.VERSION, "status": STATUS, "label": LABEL,
         "created_at": now(), "input_key": transport.input_key, "execution_mode": execution_mode,
         "synthetic": catalog["synthetic"], "requested_model": MODEL, "provider_reported_model": transport.provider_model,
         "researcher_approved": False, "human_review_status": "pending", "literature_verification_status": "not_performed",
         "source_catalog": deepcopy(catalog), "model_response": deepcopy(value), "synthesis": validated, "http_attempts": transport.requests,
-        "cache_hit": transport.cache_hits > 0, "warnings": [LABEL,
+        "cache_hit": transport.cache_hits > 0, "diagnostics": deepcopy(transport.diagnostics), "warnings": [LABEL,
             "Source quotation matching establishes location, not interpretation or author attribution.",
             "Suggested methodology and data access remain unverified. No literature verification search was performed.",
             "This result is excluded from trusted synthesis and approval workflows.", *catalog["warnings"]]}
 
 
-def prepare(root, data, papers, env_file, *, free_confirmed):
+def prepare(root, data, papers, env_file, *, free_confirmed, contract=legacy_contract):
     load_environment(env_file)
     if (not os.getenv("GEMINI_API_KEY", "").strip() or not free_confirmed
             or os.getenv("FREE_TIER_CONFIRMED", "false").lower() != "true"
             or os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}):
         raise ProcessingError("Private credentials, independently confirmed free-tier access and disabled billing are required.")
     catalog = build_catalog(ReadOnlyStore(data), read_document(papers))
-    body = request_body(catalog)
+    body = request_body(catalog, contract=contract)
     wire = wire_body(body, FLASH_LITE_PROFILE)
     raw = json.dumps(wire).encode()
     if len(raw) > MAX_REQUEST_BYTES:
         raise ProcessingError("The complete request exceeds its bound; nothing was truncated.")
     ledger = AttemptLedger(root / "data/technical-evaluation/live-budget.json", LIMITS)
     before = ledger.snapshot()
-    receipt = root / "data/automated-research/attempt.json"
+    directory = root / "data" / ("automated-research" if contract.VERSION == VERSION else "synthesis-reliability")
+    receipt = directory / "attempt.json"
     if receipt.exists() or receipt.with_name("result.json").exists():
         raise ProcessingError("The separately authorized research attempt already has a receipt; no automatic repeat is allowed.")
     if ledger.path.with_name(ledger.path.name + ".lock").exists() or before["gemini_attempts"] >= LIMITS["gemini_attempts"]:
         raise ProcessingError("The original request ledger is locked or exhausted.")
-    cache = ValidatedCache(root / "data/automated-research/cache", catalog, os.environ["GEMINI_API_KEY"])
+    cache = ValidatedCache(directory / "cache", catalog, os.environ["GEMINI_API_KEY"], contract=contract)
     cached = cache.cached(request_cache_key(URL, body=wire))
     report = {"status": "ready_pending_separate_live_authorization", "live_request_executed": False,
-        "http_attempts": 0, "model": MODEL, "request_version": VERSION, "input_key": digest(raw),
+        "http_attempts": 0, "model": MODEL, "request_version": contract.VERSION, "input_key": digest(raw),
         "paper_count": len(catalog["papers"]), "claim_count": len(catalog["claims"]), "evidence_count": len(catalog["evidence"]),
         "candidate_questions": sum(c["role"] == "gaps" for c in catalog["claims"].values()),
         "source_papers": [{"paper_id": ident, "title": p["title"], "pdf_sha256": p["content_hash"],
             "physical_pdf_pages": p["physical_pdf_pages"], "extraction_status": p["extraction_status"],
             "source_review_id": p["source_review_id"], "quarantined_claims_excluded": p["quarantined_claim_count"]} for ident, p in catalog["papers"].items()],
-        "request_body_bytes": len(raw), "schema_bytes": len(json.dumps(SCHEMA).encode()),
+        "request_body_bytes": len(raw), "schema_bytes": len(json.dumps(contract.SCHEMA).encode()),
         "estimated_input_tokens": math.ceil(len(raw) / 4), "estimate_note": "UTF-8 bytes/4 heuristic including schema; not provider token counting. No token-count probe was made.",
         "max_output_tokens": MAX_OUTPUT_TOKENS, "thinking_configuration": "provider_default_minimal",
         "sampling_parameters_omitted": True, "max_http_attempts": 1, "retries": 0, "researcher_approved": False,
@@ -283,10 +342,10 @@ def main(argv=None):
             after = ledger.snapshot()
             report.update(status=result["status"], http_attempts=transport.requests, http_status=transport.http_status,
                 live_request_executed=transport.requests > 0,
-                provider_reported_model=transport.provider_model, cache_hit=transport.cache_hits > 0,
+                provider_reported_model=transport.provider_model, diagnostics=deepcopy(transport.diagnostics), cache_hit=transport.cache_hits > 0,
                 ledger_after={k: after[k] for k in LIMITS}, remaining_gemini_attempts=LIMITS["gemini_attempts"] - after["gemini_attempts"])
             if "error_category" in result:
-                report["error_category"] = result["error_category"]
+                report["error_category"] = transport.diagnostics["validation_error_category"] or result["error_category"]
             if transport.owns_receipt:
                 write_exclusive(receipt.with_name("result.json"), report)
             if result["status"] == "failed":

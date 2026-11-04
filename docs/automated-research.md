@@ -1,5 +1,14 @@
 # Exploratory cross-paper research
 
+**Historical v1 preparation guide.** After this preparation milestone, the
+researcher ran the separately authorized v1 attempt: HTTP 200, one attempt,
+local `invalid_json_or_schema`, no accepted synthesis or report. The ledger is
+now 16/18. The original receipt and result are immutable; the live command below
+is spent and must not be repeated. The original schema, instructions and input
+key remain preserved. See [synthesis reliability](synthesis-reliability.md) for
+the current offline v2 preparation and diagnostics. Historical counts and
+"unexecuted" statements below describe the earlier preparation milestone only.
+
 This stage compares four **persisted external ChatGPT-assisted drafts** without
 requiring individual-paper approval first. It does not change `usable_analysis()`,
 trusted synthesis, existing review contracts, historical checkpoints or the
