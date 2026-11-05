@@ -11,7 +11,7 @@ test('external drafts open, show quarantine, save and reload decisions, and expo
     if (/^https?:/.test(url) && !url.startsWith('http://127.0.0.1:8766/')) { external.push(url); return route.abort(); }
     return route.continue();
   });
-  await page.goto('/');
+  await page.goto('/#/dashboard');
   await expect(page.locator('.stat-card').filter({ hasText: 'Papers Analyzed' })).toContainText('4 external drafts');
   const data = await request.get('/api/dashboard').then(r => r.json());
   expect(data.counts.acquired_pdfs).toBe(4);

@@ -21,7 +21,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Start the offline Research Gap Discovery dashboard on 127.0.0.1.")
     workspace = parser.add_mutually_exclusive_group()
     workspace.add_argument("--data-dir", type=Path)
-    workspace.add_argument("--workspace", choices=("technical-evaluation", "benchmark"), default="technical-evaluation",
+    workspace.add_argument("--workspace", choices=("technical-evaluation", "benchmark"), default="benchmark",
                            help="Select a fixed local workspace at startup; browser requests cannot change paths")
     parser.add_argument("--reports-dir", type=Path, default=root / "reports")
     parser.add_argument("--port", type=int, default=8765)

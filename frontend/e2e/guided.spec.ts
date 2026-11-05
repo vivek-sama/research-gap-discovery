@@ -3,7 +3,7 @@ import { resetFixture } from './fixture';
 
 test.beforeEach(async ({ request }) => { await resetFixture(request); });
 async function openPaper(page: Page, analyzed = true) {
-  await page.goto('/');
+  await page.goto('/#/dashboard');
   await page.getByRole('link', { name: 'Start Reviewing Research' }).click();
   const paper = page.locator('.guided-picker').filter({ hasText: analyzed ? '5 suggested questions' : 'No saved analysis' });
   await paper.getByRole('link', { name: 'Open Paper', exact: true }).click();

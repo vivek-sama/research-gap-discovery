@@ -1,5 +1,10 @@
 # Local research dashboard
 
+The default interface is now the [minimal research assistant](minimal-research-ui.md).
+This guide also documents the preserved advanced reviewer/reporting tools, reached
+through **Settings → Advanced research tools**. Default startup selects the
+four-paper benchmark; old dashboard navigation is no longer the main experience.
+
 The dashboard is a local review application over the existing Python research
 engine. React/Vite/TypeScript live in `frontend/`; the small Python API lives in
 `src/api/`. Existing research modules and storage have not been reorganized.
@@ -34,7 +39,8 @@ $env:RESEARCH_PYTHON = 'C:\path\to\existing-venv\Scripts\python.exe'
 .\start-dashboard.cmd
 ```
 
-The default source is `data/technical-evaluation`. A different **existing** store
+The default source is the four-paper benchmark in `data`. Use
+`--workspace technical-evaluation` for the older workspace. A different **existing** store
 can be selected at startup; the browser cannot request arbitrary local paths:
 
 ```powershell

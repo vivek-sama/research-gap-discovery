@@ -12,7 +12,7 @@ async function save(page: Page) {
 
 test('API error state gives a working retry without fabricated counts', async ({ page }) => {
   await page.route('**/api/dashboard', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Synthetic local database temporarily unavailable.' }) }));
-  await page.goto('/');
+  await page.goto('/#/dashboard');
   await expect(page.getByRole('alert')).toContainText('Synthetic local database temporarily unavailable.');
   await page.unroute('**/api/dashboard');
   await page.getByRole('button', { name: 'Try again' }).click();
@@ -21,7 +21,7 @@ test('API error state gives a working retry without fabricated counts', async ({
 
 test('review flow saves, reloads, edits, rejects, merges and explicitly approves synthetic data only', async ({ page, context }, testInfo) => {
   test.setTimeout(90000); // Includes offline export, print checks and regeneration.
-  await page.goto('/');
+  await page.goto('/#/dashboard');
   await expect(page.getByText('Synthetic demonstration — invented fixture papers', { exact: false })).toBeVisible();
   await expect(page.locator('.stat-card').filter({ hasText: 'Papers Discovered' }).locator('strong')).toHaveText('2');
   await expect(page.locator('.stat-card').filter({ hasText: 'Candidate Research Gaps' }).locator('strong')).toHaveText('5');
@@ -147,9 +147,24 @@ test('review flow saves, reloads, edits, rejects, merges and explicitly approves
 
 test('mobile navigation remains usable and has no horizontal page overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await page.goto('/#/dashboard');
   await page.getByRole('button', { name: 'Toggle navigation' }).click();
   await page.getByRole('link', { name: 'Paper Library', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Search papers' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('returning to the assistant preserves the advanced unsaved-review guard', async ({ page, request }) => {
+  await resetFixture(request);
+  const data = await request.get('/api/dashboard').then(r => r.json());
+  const analyzed = data.papers.find((p: { question_count: number }) => p.question_count > 0);
+  await page.goto(`/#/papers/${analyzed.paper_id}?tab=questions`);
+  await questions(page).first().getByRole('button', { name: 'Keep', exact: true }).click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.getByRole('link', { name: 'Back to research assistant' }).click();
+  await expect(page).toHaveURL(/#\/papers\//);
+  await expect(questions(page).first()).toContainText('Kept in draft');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('link', { name: 'Back to research assistant' }).click();
+  await expect(page.getByRole('heading', { name: 'What are you researching?' })).toBeVisible();
 });

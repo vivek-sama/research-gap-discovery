@@ -1,5 +1,16 @@
 # Research Gap Discovery Pipeline
 
+## Open the research assistant
+
+Run **`.\start-dashboard.cmd`** to open the minimalist local workspace. The
+four-paper benchmark is now the default. Choose **AI in Venture Capital** in
+the sidebar to inspect the three actual corrected, provisional research questions,
+or enter a request and click **Start Research** to check compatible saved results.
+Sessions, specifications and notes persist in local SQLite. Incompatible requests
+are saved with an authorization requirement; no new provider calls are made.
+See the [minimal research UI guide](docs/minimal-research-ui.md) for setup,
+question details, evidence, exports and advanced tools.
+
 ## Recover the saved V4 research draft offline
 
 The V4 request completed but failed citation validation. Both allowances are now
@@ -52,19 +63,17 @@ Then launch with one command:
 
 Your browser opens **http://127.0.0.1:8765**. The launcher uses the existing
 virtual environment at `%LOCALAPPDATA%\venvs\research-gap-discovery`, outside
-OneDrive. It defaults to the real `data/technical-evaluation` store. Click
-**Start Reviewing Research**, choose a paper, then follow **Understand the
-Paper → Review Questions → Review Summary**. Keep, reject and edit decisions
-save automatically. **Finalize Research Review** remains a separate, explicit
-approval action. The detailed paper workspace is still available for advanced
-review.
+OneDrive. It defaults to the four-paper benchmark and the simple research
+assistant. **Settings → Advanced research tools** opens the existing guided and
+detailed reviewer workflows. **Finalize Research Review** remains a separate,
+explicit approval action; ordinary session saving never approves findings.
 
 The [dashboard guide](docs/research-dashboard.md) covers setup, review, evidence,
 reports and troubleshooting. For frontend development, use the same launcher
 with `--dev`; it manages both the API and Vite so you start only one command.
 
 The four original benchmark papers and **external ChatGPT-assisted drafts** have
-a separate workspace. Open it with `.\start-dashboard.cmd --workspace benchmark`.
+the default workspace; `--workspace benchmark` remains an explicit option.
 External drafts remain provisional until explicit researcher approval; they are
 never labeled completed Gemini analyses. The [benchmark integration guide](docs/benchmark-integration.md)
 documents offline import, quotation quarantine, review and HTML/Excel exports.

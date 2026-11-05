@@ -37,7 +37,9 @@ def is_synthetic(paper):
 class ResearchService:
     """One selected data directory; browsers never choose a filesystem path."""
 
-    def __init__(self, data_dir, reports_dir, *, synthetic=False, label=None, segment_chars=48000, paper_ids=None):
+    def __init__(self, data_dir, reports_dir, *, synthetic=False, label=None, segment_chars=48000, paper_ids=None, project_root=None):
+        self.project_root = Path(project_root or Path(__file__).resolve().parents[2]).resolve()
+        self._sessions = None
         self.data_dir = Path(data_dir).resolve()
         if not (self.data_dir / "discovery.sqlite3").is_file():
             raise APIError("No saved research database was found. Select an existing data directory at startup.", 404)
@@ -56,6 +58,14 @@ class ResearchService:
         self._report_files = {}
         self._report_documents = {}
         self.metadata()  # Refuse accidental mixing before opening the application.
+
+    @property
+    def sessions(self):
+        with self.lock:
+            if self._sessions is None:
+                from .sessions import ResearchSessions
+                self._sessions = ResearchSessions(self)
+            return self._sessions
 
     @property
     def source(self):

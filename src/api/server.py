@@ -165,6 +165,14 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/questions": service.questions, "/api/opportunities": service.opportunities, "/api/reports": service.reports}
             if path in routes:
                 return self._json(200, routes[path]())
+            if path == "/api/research-sessions":
+                return self._json(200, service.sessions.index())
+            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})", path):
+                return self._json(200, service.sessions.detail(match.group(1)))
+            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})/exports/(export-[a-f0-9]{32})/(html|excel)", path):
+                ident, export_id, kind = match.groups()
+                file = service.sessions.export_file(ident, export_id, kind)
+                return self._file(file, "text/html; charset=utf-8" if kind == "html" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", report=kind == "html")
             if match := re.fullmatch(r"/api/papers/(paper-[a-f0-9]{32})(?:/(analysis|review|history|pdf|pages/(\d+)))?", path):
                 ident, suffix, page = match.groups()
                 if suffix == "pdf":
@@ -206,6 +214,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.command == "POST":
             body = self._body()
+            if path == "/api/research-sessions":
+                return self._json(201, service.sessions.create(body))
+            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})(?:/(start|export))?", path):
+                ident, action = match.groups()
+                return self._json(200, service.sessions.start(ident, body) if action == "start" else
+                    service.sessions.export(ident, body) if action == "export" else service.sessions.update(ident, body))
             if path == "/api/reports":
                 return self._json(201, service.generate_report(body))
             if match := re.fullmatch(r"/api/papers/(paper-[a-f0-9]{32})/(review/draft|review/finalize|evidence/validate)", path):
