@@ -59,6 +59,14 @@ def run_benchmark(root=ROOT, *, simulated=False, exploratory_result=None, excel=
             "independent_discovery": "mocked_topic_only" if simulated else "not_run"})
     if discovery:
         run["simulated_independent_discovery"] = discovery
+    if exploratory_result and "correction_record" in exploratory_result:
+        from research.synthesis_recovery import LABEL
+        run["execution_notice"] = LABEL
+        run["execution_provenance"]["synthesis"] = "offline_corrected_quarantined_V4_not_valid_original_Gemini"
+        run["correction_review"] = exploratory_result["correction_record"]
+        run["external_verification_leads"] = exploratory_result["correction_record"]["external_verification_leads"]
+        for candidate in run["synthesis"]["candidates"]:
+            candidate["origin"] = "offline_assistant_proposed_correction_of_quarantined_V4_pending_researcher_review"
     store.update_run(run)
     output = root / "reports/end-to-end-research" / (("simulated-" if simulated else "working-") + ident)
     output.mkdir(parents=True, exist_ok=False)

@@ -1,5 +1,16 @@
 # Research Gap Discovery Pipeline
 
+## Recover the saved V4 research draft offline
+
+The V4 request completed but failed citation validation. Both allowances are now
+spent: the original **18/18** and separate evaluation **1/1**. The
+[offline recovery guide](docs/synthesis-review-recovery.md) explains how to inspect
+the immutable quarantine, propose auditable corrections, and open or regenerate
+a separate provisional consolidated HTML/Excel/JSON report. Corrections retain
+their own identity and never become a successful original Gemini response.
+Researcher acceptance, academic approval and independent literature verification
+remain pending. No further provider calls are authorized.
+
 ## Complete the benchmark research workflow
 
 The [end-to-end guide](docs/end-to-end-research.md) audits the existing engine and
@@ -11,12 +22,12 @@ From the repository root with `PYTHONPATH=src`, run
 demonstration using real source records and simulated synthesis/searches.
 Both commands make zero live research API calls and create new report directories.
 
-The original request ledger remains exhausted at **18/18**. One separate V4
-evaluation is prepared under `data/v4-evaluation-1/` with **0/1 used**, an exact
-request key, and explicit model/sharing/free-tier approval gates. It has not been
-executed. See the guide before separately authorizing that request. No real
-cross-paper synthesis or independent literature verification is claimed by the
-offline demonstration.
+The original request ledger remains exhausted at **18/18**. The separate V4
+evaluation under `data/v4-evaluation-1/` is also spent at **1/1**: its generated
+response failed academic citation validation and was retained in quarantine.
+The recovery guide above documents its separately corrected draft. The earlier
+offline demonstration remains simulated and does not claim independent literature
+verification.
 
 **Status:** Discovery, individual-paper analysis, cross-paper synthesis, bounded counterevidence verification, separate research-opportunity scoring, human review, and local HTML/Excel exports are implemented. Real research accuracy still requires the original benchmark papers and independent human annotations.
 

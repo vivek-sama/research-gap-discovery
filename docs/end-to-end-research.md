@@ -1,5 +1,13 @@
 # End-to-end benchmark research workflow
 
+**Subsequent offline recovery:** the researcher executed the separate V4
+evaluation after this implementation. It is now spent at **1/1**; the original
+ledger remains **18/18**. The response is quarantined after citation validation
+failure. See [synthesis review recovery](synthesis-review-recovery.md) for the
+separately identified corrected draft and consolidated provisional reports. The
+preparation instructions and original measurements below describe the earlier
+milestone; they do not authorize another request or reset either allowance.
+
 This milestone connects existing components. It does not introduce V5, change the
 V4 response schema, approve research, or execute provider requests. The original
 requirements remain the research scope: AI in venture-capital investment decisions,

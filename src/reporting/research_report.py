@@ -4,6 +4,7 @@ Reads a saved run, never invokes analysis, modifies a run or opens a database.
 """
 
 from datetime import datetime
+import json
 
 from analysis.status import REVIEWED_STATUSES, usable_analysis
 from processing.records import stable_id
@@ -198,6 +199,11 @@ def report_document(run, *, topic=None):
         "Independent interpretation checks, benchmark evaluation and searches for answering studies remain necessary where not recorded."],
         "technical_appendix": {"fields": _fields({"saved_run_id": run.get("run_id"), "original_run_topic": run.get("topic"), "method_versions": run.get("method_versions", {}), "execution_provenance": run.get("execution_provenance", {}), "api_usage": run.get("api_usage", {}), "all_candidate_classifications": [{"question": c["question"], "verification": run.get("verification", {}).get(c["candidate_id"], {}).get("status", "uncertain"), "review": ranking.get(c["candidate_id"], {}).get("human_review_status", "pending")} for c in all_candidates]}),
                                "papers": appendix, "warnings": list(dict.fromkeys(run.get("warnings", [])))}}
+    if run.get("correction_review"):
+        document["correction_review"] = run["correction_review"]
+        document["external_verification_leads"] = run.get("external_verification_leads", [])
+        document["correction_opportunities"] = (run.get("exploratory_result") or {}).get("synthesis", {}).get("opportunities", [])
+        document["limitations"].extend(run["exploratory_result"]["synthesis"]["limitations"])
     document["history_group"] = stable_id(kind, sorted(papers))
     document["content_signature"] = stable_id(document["counts"], coverage, entries, opportunities)
     return document
@@ -251,9 +257,28 @@ def _audit(value):
     return f'<dl class="audit-fields">{fields}</dl>' + (f'<ul>{warnings}</ul>' if warnings else '')
 
 
+def _recovery_sections(document):
+    audit = document.get("correction_review")
+    if not audit:
+        return ''
+    output = '<section><h2>Original questions and proposed revisions</h2><p>Corrections were proposed offline by a coding assistant. Correction acceptance, researcher interpretation review, literature verification and final approval remain separate and pending. Passing citation checks establishes neither scientific correctness nor a valid original Gemini response.</p>'
+    for i, (original, corrected) in enumerate(zip(audit["original_response"]["opportunities"], document["correction_opportunities"]), 1):
+        output += f'<article class="report-card"><h3>Opportunity {i}</h3><p><strong>Original Gemini wording:</strong> {h(original["question"])}</p><p><strong>Current proposed wording:</strong> {h(corrected["question"])}</p></article>'
+    output += '</section><section><h2>Evidence and interpretation corrections</h2><p>Every replacement below preserves the original value and rationale. Removed citations and superseded assertions remain available for review; removal is not a judgment that their source evidence is invalid.</p>'
+    for change in audit["changes"]:
+        def readable(value):
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        output += f'<details class="report-card"><summary>{h(change["path"])}</summary><p><strong>Rationale:</strong> {h(change["rationale"])}</p><p><strong>Original:</strong> {h(readable(change["original"]))}</p><p><strong>Replacement:</strong> {h(readable(change["replacement"]))}</p></details>'
+    output += '</section><section><h2>Externally identified literature-verification leads</h2><p>Supplied by the researcher. Publication metadata and relevance descriptions have not been independently checked here. No pipeline search, abstract retrieval or full-text verification was performed; these studies may overlap but are not confirmed answers.</p>'
+    for lead in document.get("external_verification_leads", []):
+        output += f'<article class="report-card"><h3>{link(lead["url"], lead["title"])}</h3><p>{h(lead["year"])} — {h(lead["publication"])} {h(lead["doi"])}</p><p>Opportunity: {h(", ".join(str(i + 1) for i in lead["opportunity_indexes"]))}</p><p>{h(lead["relevance"])}</p><p class="badge provisional">External metadata; not independently reviewed</p></article>'
+    return output + '</section>'
+
+
 def standalone_html(document):
     """Self-contained, escaped and printable. No localhost assets or scripts."""
     d = document
+    recovery = _recovery_sections(d)
     count = d["counts"]
     metrics = [(count["papers"], "Source papers"), (count["completed_ai_papers"], "Completed AI analyses"),
                (count["original_question_formulations"], "Source question formulations"), (count["approved_questions"], "Approved questions")]
@@ -270,7 +295,7 @@ def standalone_html(document):
 <section><h2>Research objectives and study limitations</h2><details><summary>Read saved objectives, limitations and future directions</summary>{''.join(_card(e) for e in d['context']) or '<p>No additional interpretations recorded.</p>'}</details></section>
 <section><h2>Cross-paper relationships</h2>{relationships or '<p>No completed semantic cross-paper synthesis is recorded.</p>'}</section>
 <section id="opportunities"><h2>Research opportunities</h2>{opportunities or '<div class="empty"><strong>No approved research opportunities are available in this snapshot.</strong><p>Review source interpretations and complete cross-paper assessment and literature verification before drawing broader conclusions.</p></div>'}</section>
-<section><h2>Methodology</h2>{''.join('<p>'+h(t)+'</p>' for t in d['methodology'])}</section><section><h2>Limitations</h2><ul>{''.join('<li>'+h(t)+'</li>' for t in d['limitations'])}</ul></section>
+{recovery}<section><h2>Methodology</h2>{''.join('<p>'+h(t)+'</p>' for t in d['methodology'])}</section><section><h2>Limitations</h2><ul>{''.join('<li>'+h(t)+'</li>' for t in d['limitations'])}</ul></section>
 <details class="technical-appendix"><summary>Technical Appendix · source and processing audit</summary>{_audit(d['technical_appendix'])}{''.join('<h3>'+h(p['paper_title'])+'</h3>'+_audit(p) for p in d['technical_appendix']['papers'])}</details>
 <footer class="report-footer">Research Gap Discovery · Saved evidence for researcher review</footer>'''
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + h(d['title']) + '</title><style>' + REPORT_CSS + '</style></head><body><main>' + content + '</main></body></html>'

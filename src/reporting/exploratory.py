@@ -13,6 +13,9 @@ from reporting.html import h, link
 
 
 def validate_result(result):
+    if "correction_record" in result:
+        from research.synthesis_recovery import validate_result as validate_correction
+        return validate_correction(result)
     contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract, crosspaper_contract)}
     contract = contracts.get(result.get("version"))
     if contract is None:
@@ -34,6 +37,8 @@ def validate_result(result):
 
 def html_report(result):
     contract = validate_result(result)
+    if "correction_record" in result:
+        raise ProcessingError("Corrected drafts use consolidated recovery reports, not Gemini-generated exports.")
     catalog, output = result["source_catalog"], result["synthesis"]
     papers, evidence = catalog["papers"], catalog["evidence"]
     def statement(value):
@@ -105,6 +110,8 @@ def html_report(result):
 
 def export_result(result, directory, *, excel=False):
     contract = validate_result(result)
+    if "correction_record" in result:
+        raise ProcessingError("Corrected drafts use consolidated recovery reports, not Gemini-generated exports.")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
     data, output = result["source_catalog"], result["synthesis"]

@@ -92,6 +92,19 @@ def export_workbook(run, path):
     if run.get("execution_provenance"):
         sheets["Run metadata"].extend([["Execution notice", run["execution_notice"]], ["Execution provenance", run["execution_provenance"]],
             ["Contains simulated results", run.get("contains_simulated_results", False)]])
+    if run.get("correction_review"):
+        audit = run["correction_review"]
+        sheets["Correction history"] = [["Source field", "Original", "Replacement", "Rationale"]]
+        sheets["Correction history"].extend([[c["path"], c["original"], c["replacement"], c["rationale"]] for c in audit["changes"]])
+        sheets["Original Gemini draft"] = [["Section", "Index", "Original quarantined content (not validated)"]]
+        for field, values in audit["original_response"].items():
+            sheets["Original Gemini draft"].extend([[field, i, v] for i, v in enumerate(values)])
+        sheets["External verification leads"] = [["Title", "Year", "Publication", "DOI", "Source", "Relevance", "Opportunity indexes (zero based)", "Status"]]
+        sheets["External verification leads"].extend([[x[f] for f in ("title", "year", "publication", "doi", "url", "relevance", "opportunity_indexes", "status")] for x in run.get("external_verification_leads", [])])
+        sheets["Run metadata"].extend([["Original quarantine request", audit["original_input_key"]], ["Original response digest", audit["original_response_sha256"]],
+            ["Source catalog digest", audit["source_catalog_sha256"]], ["Correction origin", audit["origin"]],
+            ["Correction acceptance", audit["correction_acceptance"]], ["Final approval", False],
+            ["Derived identity", run["exploratory_result"]["derived_id"]]])
     for ident, v in run["verification"].items():
         sheets["Verification"].append([ident, v["status"], v["reason"], v["coverage"], v["assessments"], v.get("errors", [])])
         for event in v["coverage"]["operations"]:
