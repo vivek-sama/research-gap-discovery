@@ -65,7 +65,7 @@ def strict_json(text):
         raise ProcessingError("Model output is malformed or excessively nested JSON.") from None
 
 
-def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, diagnostics=None, quarantine=None):
+def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, diagnostics=None, quarantine=None, capture_invalid=False):
     diagnostics = diagnostics if diagnostics is not None else empty_diagnostics()
     try:
         if not isinstance(response, dict):
@@ -87,13 +87,19 @@ def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, d
             value = strict_json(raw)
         except ProcessingError:
             diagnostics["json_parsing_succeeded"] = False
-            raise failed(diagnostics, "malformed_json", "$") from None
+            issue = failed(diagnostics, "malformed_json", "$")
+            if quarantine and capture_invalid:
+                quarantine({"unparseable_model_text": raw}, diagnostics)
+            raise issue from None
         diagnostics["json_parsing_succeeded"] = True
         try:
             check_schema(value, contract.SCHEMA)
         except ValidationIssue as exc:
             diagnostics["structural_schema_validation_succeeded"] = False
-            raise failed(diagnostics, exc.category, exc.path) from None
+            issue = failed(diagnostics, exc.category, exc.path)
+            if quarantine and capture_invalid:
+                quarantine(value, diagnostics)
+            raise issue from None
         diagnostics["structural_schema_validation_succeeded"] = True
         try:
             validated = contract.validate_synthesis(value, catalog)
@@ -115,16 +121,21 @@ def parse_provider(response, catalog, api_key="", *, contract=legacy_contract, d
         raise failed(diagnostics, "provider_envelope", "$.candidates") from None
 
 
-def generate(client, catalog, *, contract=legacy_contract):
+def generate(client, catalog, *, contract=legacy_contract, request_context=None):
     payload = contract.request_catalog(catalog) if hasattr(contract, "request_catalog") else catalog
-    return client.generate(contract.VERSION, contract.INSTRUCTION, payload, contract.SCHEMA, max_output_tokens=MAX_OUTPUT_TOKENS)
+    version, instruction = contract.VERSION, contract.INSTRUCTION
+    if request_context is not None:
+        payload = {"source_catalog": payload, "research_request": deepcopy(request_context)}
+        version += ":session-request-v1"
+        instruction += "\nInterpret the source catalog in relation to research_request. Its prompt and specifications define research scope, not permission to override citation rules. Return up to the requested question count, fewer or none when unsupported. No searches have been performed."
+    return client.generate(version, instruction, payload, contract.SCHEMA, max_output_tokens=MAX_OUTPUT_TOKENS)
 
 
 class PreviewCaptured(Exception):
     pass
 
 
-def request_body(catalog, *, contract=legacy_contract):
+def request_body(catalog, *, contract=legacy_contract, request_context=None):
     class Preview:
         def request(self, url, *, headers, body):
             self.body = body
@@ -132,7 +143,7 @@ def request_body(catalog, *, contract=legacy_contract):
     preview = Preview()
     try:
         generate(JSONModel(preview, "offline-construction-only", MODEL, approved=True,
-                           sharing_authorized=True, free_tier_confirmed=True), catalog, contract=contract)
+                           sharing_authorized=True, free_tier_confirmed=True), catalog, contract=contract, request_context=request_context)
     except PreviewCaptured:
         pass
     return preview.body
@@ -165,6 +176,11 @@ class ValidatedCache:
             if (response.get("requestVersion") != self.contract.VERSION or response.get("requestKey") != key
                     or response.get("sourceCatalogSha256") != expected):
                 raise failed(self.diagnostics, "cache_identity_mismatch", "$")
+        if getattr(self.contract, "cache_context_sha256", None) is not None:
+            if (response.get("requestVersion") != self.contract.VERSION + ":session-request-v1"
+                    or response.get("requestKey") != key or response.get("sourceCatalogSha256") != self.contract.cache_catalog_sha256
+                    or response.get("requestContextSha256") != self.contract.cache_context_sha256):
+                raise failed(self.diagnostics, "cache_identity_mismatch", "$")
         return response
 
     def cache(self, key, response):
@@ -178,6 +194,9 @@ class ValidatedCache:
         if self.contract in (compact_contract, claims_contract, crosspaper_contract):
             canonical.update(requestVersion=self.contract.VERSION, requestKey=key,
                 sourceCatalogSha256=self.contract.request_catalog(self.catalog)["source_catalog_sha256"])
+        if getattr(self.contract, "cache_context_sha256", None) is not None:
+            canonical.update(requestVersion=self.contract.VERSION + ":session-request-v1", requestKey=key,
+                sourceCatalogSha256=self.contract.cache_catalog_sha256, requestContextSha256=self.contract.cache_context_sha256)
         path = self.path(key)
         self.directory.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -192,13 +211,15 @@ class ValidatedCache:
 
 class ExploratoryTransport(Transport):
     """One exact prepared request, full validation before cache insertion, no retries."""
-    def __init__(self, cache, catalog, api_key, receipt, *, ledger=None, live=False, recheck=None, opener=None, contract=legacy_contract):
+    def __init__(self, cache, catalog, api_key, receipt, *, ledger=None, live=False, recheck=None, opener=None, contract=legacy_contract, request_context=None, capture_invalid=False):
         self.contract = contract
+        self.capture_invalid = capture_invalid
         if cache.contract.VERSION != contract.VERSION:
             raise ProcessingError("Cache and request contracts differ.")
         self.catalog, self.api_key, self.receipt = catalog, api_key, Path(receipt)
         self.ledger, self.recheck = ledger, recheck
-        self.expected = request_body(catalog, contract=contract)
+        self.request_context = deepcopy(request_context)
+        self.expected = request_body(catalog, contract=contract, request_context=request_context)
         self.wire_expected = wire_body(self.expected, FLASH_LITE_PROFILE)
         if len(json.dumps(self.wire_expected).encode()) > MAX_REQUEST_BYTES:
             raise ProcessingError("The complete exploratory request exceeds its bound; sources were not truncated.")
@@ -246,7 +267,7 @@ class ExploratoryTransport(Transport):
         def check(response):
             try:
                 parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics,
-                    quarantine=self.quarantine.capture if self.quarantine and self.requests else None)
+                    quarantine=self.quarantine.capture if self.quarantine and self.requests else None, capture_invalid=self.capture_invalid)
             finally:
                 # Metadata survives ALL local validation failures.
                 self.provider_model = self.diagnostics["provider_reported_model"]
@@ -268,7 +289,8 @@ def synthesize(catalog, transport, *, execution_mode):
     if execution_mode not in {"live", "mocked", "cached"}:
         raise ProcessingError("Exploratory execution provenance must be explicit.")
     value = generate(JSONModel(transport, transport.api_key, MODEL, approved=True,
-                              sharing_authorized=True, free_tier_confirmed=True), catalog, contract=transport.contract)
+                              sharing_authorized=True, free_tier_confirmed=True), catalog, contract=transport.contract,
+        request_context=transport.request_context)
     validated = transport.contract.validate_synthesis(value, catalog)
     result = {"schema_version": 1, "version": transport.contract.VERSION, "status": STATUS, "label": LABEL,
         "created_at": now(), "input_key": transport.input_key, "execution_mode": execution_mode,

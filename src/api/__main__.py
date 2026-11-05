@@ -30,6 +30,7 @@ def main(argv=None):
     parser.add_argument("--segment-chars", type=int, default=48000)
     parser.add_argument("--dev", action="store_true", help="Start Vite on 127.0.0.1:5173 as a managed child")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--enable-authorized-research", action="store_true", help="Future live pilots only: still requires a separately recorded, exact-scope budget and explicit UI approval")
     args = parser.parse_args(argv)
     child, server = None, None
     try:
@@ -49,7 +50,12 @@ def main(argv=None):
             if not isinstance(manifest, dict) or not isinstance(manifest.get("papers"), list):
                 raise APIError("The benchmark paper manifest is invalid.")
             paper_ids = [paper_id(paper_from_dict(p)) for p in manifest["papers"]]
-        service = ResearchService(data_dir, args.reports_dir, synthetic=args.synthetic, label=label, segment_chars=args.segment_chars, paper_ids=paper_ids)
+        from research.session_execution import ExecutionRuntime
+        if args.enable_authorized_research:
+            from research.config import load_environment
+            load_environment(root / ".env")
+        service = ResearchService(data_dir, args.reports_dir, synthetic=args.synthetic, label=label, segment_chars=args.segment_chars, paper_ids=paper_ids,
+            execution_runtime=ExecutionRuntime(enabled=args.enable_authorized_research))
         server = LocalServer(service, args.port, frontend / "dist", development=args.dev)
         url = server.origin
         if args.dev:

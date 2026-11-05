@@ -20,6 +20,18 @@ from analysis.external import persist_import
 
 class FixtureHandler(Handler):
     def _route(self):
+        if self.path == "/__fixture_grant_mock_execution" and self.command == "POST":
+            self._guard(write=True)
+            service = self.server.service
+            assert service.synthetic and service.label == "Synthetic browser fixture"
+            from execution_fixtures import authorize_mock
+            body = self._body()
+            record = service.sessions._get(body["session_id"])
+            calls, ledger, value = authorize_mock(service, record)
+            if body.get("invalid") is True:
+                value["opportunities"][0]["established"]["claim_ids"] = ["C999"]
+            self._json(200, {"synthetic_only": True})
+            return
         if self.path == "/__fixture_reset" and self.command == "POST":
             self._guard(write=True)
             # Test-server-only endpoint: replace the disposable synthetic store,
@@ -68,7 +80,8 @@ if __name__ == "__main__":
         server.fixture_root = root
         print("Synthetic browser fixture: http://127.0.0.1:8766", flush=True)
         try:
-            with patch("discovery.transport.Transport.request", side_effect=AssertionError("No live research requests")), \
+            with patch("socket.socket.connect", side_effect=AssertionError("No outbound network connections")), \
+                 patch("research.exploratory.build_opener", side_effect=AssertionError("No live provider opener")), \
                  patch("processing.acquisition.PublicPDFDownloader.download", side_effect=AssertionError("No PDF downloads")):
                 server.serve_forever(poll_interval=.1)
         except KeyboardInterrupt:

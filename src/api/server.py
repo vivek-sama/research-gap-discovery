@@ -160,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command in {"GET", "HEAD"}:
             if path == "/api/session":
                 return self._json(200, {"csrf_token": self.server.csrf_token, "source": service.source,
-                                       "settings": {"local_only": True, "external_requests": False, "version": "research-dashboard-v1"}})
+                                       "settings": {"local_only": True, "external_requests": bool(getattr(service.execution_runtime, "enabled", False)), "version": "research-dashboard-v1"}})
             routes = {"/api/dashboard": service.dashboard, "/api/papers": service.papers,
                       "/api/questions": service.questions, "/api/opportunities": service.opportunities, "/api/reports": service.reports}
             if path in routes:
@@ -169,6 +169,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, service.sessions.index())
             if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})", path):
                 return self._json(200, service.sessions.detail(match.group(1)))
+            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})/execution", path):
+                record = service.sessions._get(match.group(1))
+                if not record.get("execution_id"):
+                    raise APIError("This session has no execution preview.", 404)
+                return self._json(200, service.sessions.execution.public(record["execution_id"], record["session_id"]))
             if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})/exports/(export-[a-f0-9]{32})/(html|excel)", path):
                 ident, export_id, kind = match.groups()
                 file = service.sessions.export_file(ident, export_id, kind)
@@ -216,8 +221,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if path == "/api/research-sessions":
                 return self._json(201, service.sessions.create(body))
-            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})(?:/(start|export))?", path):
+            if match := re.fullmatch(r"/api/research-sessions/(session-[a-f0-9]{32})(?:/(start|export|execute))?", path):
                 ident, action = match.groups()
+                if action == "execute":
+                    return self._json(200, service.sessions.execution.execute(service.sessions._get(ident), body))
                 return self._json(200, service.sessions.start(ident, body) if action == "start" else
                     service.sessions.export(ident, body) if action == "export" else service.sessions.update(ident, body))
             if path == "/api/reports":

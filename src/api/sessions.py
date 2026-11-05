@@ -1,4 +1,4 @@
-"""Persistent local sessions referencing validated research; no provider execution."""
+"""Persistent local sessions and explicit, separately budgeted research orchestration."""
 
 from contextlib import closing
 from copy import deepcopy
@@ -26,12 +26,21 @@ def defaults(papers):
 class ResearchSessions:
     def __init__(self, service):
         self.service = service
+        self._execution = None
         self.root = service.project_root
         folder = service.data_dir / "research-sessions" / service.source_id
         self.store = ProcessingStore(folder / "sessions.sqlite3", folder)
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS research_sessions (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS session_history (id TEXT, revision INTEGER, payload TEXT, PRIMARY KEY(id,revision))")
+
+    @property
+    def execution(self):
+        with self.service.lock:
+            if self._execution is None:
+                from research.session_execution import SessionExecution
+                self._execution = SessionExecution(self)
+            return self._execution
 
     def _saved_run(self, reference=None):
         if self.service.data_dir != (self.root / "data").resolve():
@@ -165,6 +174,7 @@ class ResearchSessions:
         # Earlier result references survive in append-only session history.
         changed = fields["prompt"] != current["prompt"] or fields["specifications"] != current["specifications"]
         return self._write({**current, **fields, **({"status": "draft", "result_reference": None, "compatible_key": None,
+            "execution_id": None,
             "message": "Specifications changed. Start Research will check saved-result compatibility."} if changed else {})}, body["revision"])
 
     def start(self, ident, body):
@@ -172,7 +182,10 @@ class ResearchSessions:
         if type(body["revision"]) is not int:
             raise APIError("Reload this session before starting.")
         current = self._get(ident)
-        saved = self._saved_run()
+        try:
+            saved = self._saved_run()
+        except (ProcessingError, APIError, OSError, ValueError, KeyError, TypeError):
+            saved = None
         compatible = False
         if saved:
             run, reference = saved
@@ -183,13 +196,30 @@ class ResearchSessions:
             current.update(result_reference=reference, compatible_key=expected, status="saved_provisional",
                 message="Loaded compatible saved research. These are existing offline-corrected provisional questions, not newly generated analysis.")
         else:
-            current.update(result_reference=None, compatible_key=None, status="requires_authorization",
-                message="No compatible saved analysis matches this request. New analysis or literature discovery requires separate authorization. Both Gemini allowances are exhausted; no external requests were made.")
+            cache_issue = False
+            try:
+                match = self.execution.compatible(current)
+            except (ProcessingError, APIError, OSError, ValueError, KeyError, TypeError):
+                match, cache_issue = None, True
+            if match:
+                reference, key = match
+                current.update(result_reference=reference, compatible_key=key, status="saved_provisional",
+                    message="Loaded compatible saved session synthesis. No new provider request was made.")
+            else:
+                preview = self.execution.prepare(current)
+                if cache_issue:
+                    job = self.execution._job(preview["execution_id"], ident)
+                    self.execution._save(job, blockers=[*job["blockers"], "Saved source or cache validation failed. Offline inspection is required before a provider request."])
+                current.update(result_reference=None, compatible_key=None, status="requires_authorization", execution_id=preview["execution_id"],
+                    message="No compatible saved analysis matches this request. Review the saved execution preview before authorizing any new analysis. No external requests were made.")
         return self._write(current, body["revision"])
 
     def detail(self, ident):
         record = self._get(ident)
         result = None
+        if (record.get("result_reference") or {}).get("origin") == "execution":
+            packet = self.execution.result(record)
+            return self._generated_detail(record, packet)
         if record["result_reference"]:
             run, reference = self._saved_run(record["result_reference"])
             result = run["exploratory_result"]
@@ -197,6 +227,8 @@ class ResearchSessions:
                 raise APIError("Saved specifications do not match this result. Earlier research is preserved.", 409)
         response = {k: v for k, v in record.items() if k not in {"result_reference", "compatible_key"}}
         response["questions"] = []
+        if record.get("execution_id"):
+            response["execution"] = self.execution.public(record["execution_id"], ident)
         if result:
             audit = result["correction_record"]
             source = result["source_catalog"]
@@ -227,7 +259,10 @@ class ResearchSessions:
         self.detail(ident)  # Revalidate current sources, immutable reference and specs.
         if not record["result_reference"]:
             raise APIError("This session has no compatible research results to export.", 409)
-        run, _ = self._saved_run(record["result_reference"])
+        if record["result_reference"].get("origin") == "execution":
+            run = self.execution.result(record)["run"]
+        else:
+            run, _ = self._saved_run(record["result_reference"])
         from research.workflow import export_run
         directory = self.store.data_dir / "exports" / uuid4().hex
         directory.mkdir(parents=True)
@@ -243,3 +278,43 @@ class ResearchSessions:
         if not record or record["session_id"] != ident:
             raise APIError("That session export is unavailable.", 404)
         return self.store.local_path(record["directory"]) / ("research-report.html" if kind == "html" else "research-workbook.xlsx")
+
+    def _generated_detail(self, record, packet):
+        model = packet["model_result"]
+        source = model["source_catalog"]
+        if packet["kind"] == "v4":
+            opportunities = model["synthesis"]["opportunities"]
+        else:
+            opportunities = []
+            for c in packet["run"]["synthesis"]["candidates"]:
+                opportunities.append({"opportunity_id": c["candidate_id"], "question": c["question"],
+                    "relationship": {"text": c["rationale"], "claim_ids": c["claim_ids"]},
+                    "established": {"text": "See the original supporting-paper interpretations. This contract does not supply a separate established-results summary.", "claim_ids": c["claim_ids"]},
+                    "unanswered": {"text": c["question"], "claim_ids": c["claim_ids"]},
+                    "potential_counterevidence": [{"text": source["claims"][cid]["text"], "claim_ids": [cid]} for cid in c["counter_claim_ids"]],
+                    "methodology": c["methodology_suggestions"], "data_requirements": "Not specified by this synthesis contract; data access requires researcher review.",
+                    "feasibility": c["feasibility_basis"], "feasibility_reason": c["feasibility_reason"], "uncertainty": c["uncertainty"],
+                    "counterevidence_limitations": "Source-corpus counterevidence only. Independent answering-study searches have not been performed.",
+                    "verification_searches": [], "supporting_paper_ids": c["source_paper_ids"], "supporting_evidence": c["supporting_evidence"], "legacy_candidate": c})
+        questions = []
+        for o in opportunities:
+            if packet["kind"] == "v4":
+                statements = [o[k] for k in ("relationship", "established", "unanswered")] + o["potential_counterevidence"]
+                cids = list(dict.fromkeys(c for s in statements for c in s["claim_ids"]))
+                eids = list(dict.fromkeys(e for s in statements for e in s["evidence_ids"]))
+            else:
+                c = o["legacy_candidate"]
+                cids = list(dict.fromkeys(c["claim_ids"] + c["counter_claim_ids"]))
+                eids = c["evidence_ids"]
+            questions.append({**o, "evidence": [source["evidence"][e] for e in eids], "verification_leads": [],
+                "papers": [{"paper_id": pid, **source["papers"][pid], "pdf_available": self.service.paper(pid)["pdf_available"],
+                    "relevant_claims": [source["claims"][c].get("interpretation", {"text": source["claims"][c].get("text", "")}) for c in cids if source["claims"][c]["paper_id"] == pid]}
+                    for pid in o["supporting_paper_ids"]]})
+        response = {k: deepcopy(v) for k, v in record.items() if k not in {"result_reference", "compatible_key"}}
+        response.update(questions=questions, execution=self.execution.public(record["execution_id"], record["session_id"]) if record.get("execution_id") else None,
+            provenance={"label": "SIMULATED offline provider output for software testing; not academic findings." if model["synthetic"] or model["execution_mode"] == "mocked" else model["label"],
+                "origin": "fresh_session_synthesis", "derived_id": model["input_key"], "original_input_key": model["input_key"],
+                "researcher_approved": False, "literature_verification": "not_performed", "correction_count": 0,
+                "source_label": "External ChatGPT-assisted paper drafts; new cross-paper inference remains provisional." if packet["kind"] == "v4" else "Existing usable paper analyses; new cross-paper inference remains provisional.",
+                "simulated": model["synthetic"] or model["execution_mode"] == "mocked"})
+        return response

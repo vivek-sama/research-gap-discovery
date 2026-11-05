@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import ExecutionPreview from '../components/ExecutionPreview';
 import { ErrorState, Icon, Loading, Modal, safeExternal } from '../components/ui';
 import { request } from '../lib/api';
 import { useResource } from '../lib/useResource';
@@ -31,6 +32,7 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
   const [selected, setSelected] = useState<SessionQuestion | null>(null);
   const [exports, setExports] = useState<{ html_url: string; excel_url: string } | null>(null);
   const saved = id ? resource.data as SessionDetail | null : null;
+  const executionComplete = useCallback(() => { resource.reload(); onSaved(); }, [resource.reload, onSaved]);
   useEffect(() => { if (id && saved && saved.session_id === id) { setTitle(saved.title); setPrompt(saved.prompt); setSpecs(saved.specifications); setNotes(saved.notes); setDirty(false); onDirty(false); } }, [saved, id, onDirty]);
   const change = () => { setDirty(true); onDirty(true); setNotice(''); setExports(null); };
   const setting = <K extends keyof ResearchSpecs>(key: K, value: ResearchSpecs[K]) => { setSpecs(s => ({ ...s, [key]: value })); change(); };
@@ -79,13 +81,16 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
     {!hasSavedResults && composer}
     {error && <ErrorState message={error}/>}{notice && <p className="session-message" role="status">{notice}</p>}
     {!notice && saved?.message && <p className="session-message">{saved.message}</p>}
+    {!dirty && saved?.execution && <ExecutionPreview sessionId={saved.session_id} preview={saved.execution} onComplete={executionComplete}/>}
     {questions.length > 0 && <section className="research-results"><div className="results-heading"><div><h2>Research Questions</h2><p>{specs.paper_ids.length} papers reviewed · {questions.length} draft research questions</p><p className="quiet-label">Literature verification pending</p></div><button className="minimal-secondary" disabled={busy} onClick={() => void exportResearch()}>Export <Icon name="reports" size={16}/></button></div>
-      <p className="provisional-note">External ChatGPT-assisted paper drafts and an offline-corrected cross-paper draft. These are provisional interpretations awaiting researcher review.</p>
+      <p className="provisional-note">{saved?.provenance?.source_label || 'External ChatGPT-assisted paper drafts and an offline-corrected cross-paper draft. These are provisional interpretations awaiting researcher review.'}</p>
+      {saved?.provenance?.simulated && <p className="session-message" role="status">SIMULATED offline provider output — software demonstration only, not real academic findings.</p>}
       {exports && <div className="export-links" role="status">Export ready: <a href={exports.html_url} target="_blank" rel="noreferrer">Open HTML</a><a href={exports.excel_url}>Download Excel</a></div>}
       {questions.map(q => <article className="question-card" key={q.opportunity_id}><span className="quiet-label">Draft question · {q.papers.length} supporting papers</span><h3>{q.question}</h3><p>{q.relationship.text}</p><button className="minimal-secondary" onClick={() => setSelected(q)}>View Details <Icon name="arrow" size={15}/></button></article>)}
-      <details className="advanced-details"><summary>Advanced provenance and review</summary><p>Correction acceptance, researcher approval and literature verification remain pending. Local citation validation is separate from academic correctness.</p><pre>{JSON.stringify(saved?.provenance, null, 2)}</pre><p>The complete original/replacement correction audit is available in the exported HTML and workbook.</p><a href="#/review">Open advanced source review</a></details>
+      <details className="advanced-details"><summary>Advanced provenance and review</summary><p>{saved?.provenance?.origin === 'fresh_session_synthesis' ? 'Researcher approval and literature verification remain pending.' : 'Correction acceptance, researcher approval and literature verification remain pending.'} Local citation validation is separate from academic correctness.</p><pre>{JSON.stringify(saved?.provenance, null, 2)}</pre>{saved?.provenance?.origin !== 'fresh_session_synthesis' && <p>The complete original/replacement correction audit is available in the exported HTML and workbook.</p>}<a href="#/review">Open advanced source review</a></details>
     </section>}
-    {saved?.status === 'requires_authorization' && !questions.length && <section className="honest-empty"><h2>New research needs authorization</h2><p>Your request is saved. No matching analysis was found, and no new analysis or discovery has been performed.</p><p>Both Gemini allowances are exhausted. Separate authorization and an agreed request budget are required for external research operations.</p></section>}
+    {saved?.status === 'requires_authorization' && !saved.execution && !questions.length && <section className="honest-empty"><h2>New research needs authorization</h2><p>Your request is saved. No matching analysis was found, and no new analysis or discovery has been performed.</p><p>Both Gemini allowances are exhausted. Separate authorization and an agreed request budget are required for external research operations.</p></section>}
+    {saved?.provenance?.origin === 'fresh_session_synthesis' && !questions.length && <p className="session-message">The analysis returned no supported cross-paper questions. No questions were invented to fill the requested count.</p>}
     {hasSavedResults && <details className="saved-research-editor"><summary>Research prompt and settings</summary>{composer}</details>}
     {!id && <p className="home-footnote">Start Research checks for compatible saved analysis. New provider calls always require separate authorization.</p>}
     {selected && <QuestionDetails question={selected} onClose={() => setSelected(null)}/>}

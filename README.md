@@ -6,8 +6,11 @@ Run **`.\start-dashboard.cmd`** to open the minimalist local workspace. The
 four-paper benchmark is now the default. Choose **AI in Venture Capital** in
 the sidebar to inspect the three actual corrected, provisional research questions,
 or enter a request and click **Start Research** to check compatible saved results.
-Sessions, specifications and notes persist in local SQLite. Incompatible requests
-are saved with an authorization requirement; no new provider calls are made.
+Sessions, specifications and notes persist in local SQLite. New requests now
+prepare a source-checked synthesis preview and enforce a separately recorded
+budget plus explicit authorization. Ordinary startup remains offline; no live
+allowance was created. See [functional research execution](docs/functional-research-execution.md)
+for the saved-paper workflow, offline demonstration and future pilot requirements.
 See the [minimal research UI guide](docs/minimal-research-ui.md) for setup,
 question details, evidence, exports and advanced tools.
 
