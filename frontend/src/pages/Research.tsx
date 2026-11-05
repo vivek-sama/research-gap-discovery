@@ -58,9 +58,8 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
   if (id && resource.loading) return <Loading label="Opening saved research…"/>;
   if (id && resource.error) return <ErrorState message={resource.error} retry={resource.reload}/>;
   const questions = !dirty ? saved?.questions || [] : [];
-  return <div className={`research-page ${id ? '' : 'research-home'}`}>
-    <div className="research-intro">{!id ? <><span className="assistant-mark"><Icon name="book" size={26}/></span><h1>What are you researching?</h1><p>Start with a topic. Explore questions grounded in your papers.</p></> : <><p className="quiet-label">Saved research session</p><h1>{saved?.title}</h1></>}</div>
-    <form className="research-composer" onSubmit={e => { e.preventDefault(); void save(true); }}>
+  const hasSavedResults = !!saved?.questions.length;
+  const composer = <form className="research-composer" onSubmit={e => { e.preventDefault(); void save(true); }}>
       <label className="sr-only" htmlFor="research-request">Research request</label><textarea id="research-request" maxLength={6000} rows={4} value={prompt} onChange={e => { setPrompt(e.target.value); change(); }}/>
       <details className="research-settings"><summary>Research Settings <span>{specs.paper_ids.length} papers selected</span></summary><div className="research-fields">
         <label>Session title<input required maxLength={160} value={title} onChange={e => { setTitle(e.target.value); change(); }}/></label>
@@ -74,7 +73,10 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
         <label className="span-two">Your research notes<textarea maxLength={10000} rows={3} value={notes} onChange={e => { setNotes(e.target.value); change(); }}/></label>
       </div></details>
       <div className="composer-actions"><span>{id ? dirty ? 'Unsaved changes' : 'Saved on this device' : 'Saved papers · local workspace'}</span><div><button type="button" className="minimal-secondary" disabled={busy || (!!id && !dirty)} onClick={() => void save()}>Save {id ? 'changes' : 'request'}</button><button className="minimal-primary" disabled={busy || !specs.paper_ids.length || !prompt.trim()} type="submit">{busy ? 'Working…' : 'Start Research'} <Icon name="arrow" size={16}/></button></div></div>
-    </form>
+    </form>;
+  return <div className={`research-page ${id ? 'research-session' : 'research-home'}`}>
+    <div className="research-intro">{!id ? <><span className="assistant-mark"><Icon name="book" size={26}/></span><h1>What are you researching?</h1><p>Start with a topic. Explore questions grounded in your papers.</p></> : <><p className="quiet-label">Saved research session</p><h1>{saved?.title}</h1></>}</div>
+    {!hasSavedResults && composer}
     {error && <ErrorState message={error}/>}{notice && <p className="session-message" role="status">{notice}</p>}
     {!notice && saved?.message && <p className="session-message">{saved.message}</p>}
     {questions.length > 0 && <section className="research-results"><div className="results-heading"><div><h2>Research Questions</h2><p>{specs.paper_ids.length} papers reviewed · {questions.length} draft research questions</p><p className="quiet-label">Literature verification pending</p></div><button className="minimal-secondary" disabled={busy} onClick={() => void exportResearch()}>Export <Icon name="reports" size={16}/></button></div>
@@ -84,6 +86,7 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
       <details className="advanced-details"><summary>Advanced provenance and review</summary><p>Correction acceptance, researcher approval and literature verification remain pending. Local citation validation is separate from academic correctness.</p><pre>{JSON.stringify(saved?.provenance, null, 2)}</pre><p>The complete original/replacement correction audit is available in the exported HTML and workbook.</p><a href="#/review">Open advanced source review</a></details>
     </section>}
     {saved?.status === 'requires_authorization' && !questions.length && <section className="honest-empty"><h2>New research needs authorization</h2><p>Your request is saved. No matching analysis was found, and no new analysis or discovery has been performed.</p><p>Both Gemini allowances are exhausted. Separate authorization and an agreed request budget are required for external research operations.</p></section>}
+    {hasSavedResults && <details className="saved-research-editor"><summary>Research prompt and settings</summary>{composer}</details>}
     {!id && <p className="home-footnote">Start Research checks for compatible saved analysis. New provider calls always require separate authorization.</p>}
     {selected && <QuestionDetails question={selected} onClose={() => setSelected(null)}/>}
   </div>;

@@ -94,7 +94,8 @@ test('review flow saves, reloads, edits, rejects, merges and explicitly approves
   await dialog.getByRole('button', { name: 'Approve selected interpretations' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Review finalized.' })).toBeVisible();
   await page.reload();
-  await expect(page.getByText('Researcher review finalized', { exact: true })).toBeVisible();
+  // Reopening revalidates source files; Windows file reads can exceed five seconds.
+  await expect(page.getByText('Researcher review finalized', { exact: true })).toBeVisible({ timeout: 15000 });
   await page.getByRole('button', { name: 'Review History', exact: true }).click();
   await expect(page.locator('.history-card')).toHaveCount(5);
   await page.getByRole('link', { name: 'Research Opportunities', exact: true }).click();

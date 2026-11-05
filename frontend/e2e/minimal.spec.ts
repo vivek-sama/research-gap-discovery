@@ -1,4 +1,9 @@
-import { expect, test } from '@playwright/test';
+import { expect as baseExpect, test } from '@playwright/test';
+
+// Source validation reads local PDF/extraction records; allow Windows file I/O
+// to settle without changing which results or statuses must be displayed.
+const expect = baseExpect.configure({ timeout: 15000 });
+test.describe.configure({ timeout: 60000 });
 
 test.beforeEach(async ({ request }) => {
   const session = await request.get('/api/session').then(r => r.json());
@@ -46,6 +51,7 @@ test('Start Research loads saved compatible results and sessions survive backend
   await page.getByRole('button', { name: 'Start Research' }).click();
   await expect(page.locator('.question-card')).toHaveCount(3);
   await expect(page.locator('.session-message')).toContainText('not newly generated');
+  await page.locator('.saved-research-editor > summary').click();
   await page.locator('.research-settings > summary').click();
   await page.getByLabel('Session title', { exact: true }).fill('SYNTHETIC persistent session');
   await page.getByLabel('Your research notes').fill('SYNTHETIC persistent notes');
@@ -56,6 +62,7 @@ test('Start Research loads saved compatible results and sessions survive backend
   expect((await request.post('/__fixture_restart', { data: {}, headers: { Origin: 'http://127.0.0.1:8766', 'X-Research-CSRF': session.csrf_token } })).ok()).toBe(true);
   const fresh = await browser.newContext(); const reopened = await fresh.newPage(); await reopened.goto(url);
   await expect(reopened.locator('.question-card')).toHaveCount(3);
+  await reopened.locator('.saved-research-editor > summary').click();
   await reopened.locator('.research-settings > summary').click();
   await expect(reopened.getByLabel('Your research notes')).toHaveValue('SYNTHETIC persistent notes');
   await reopened.getByRole('link', { name: 'AI in Venture Capital', exact: false }).click();
@@ -98,4 +105,42 @@ test('mobile navigation and keyboard-accessible detail tabs work', async ({ page
   await page.getByRole('tab', { name: 'Overview', exact: true }).focus(); await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'Supporting Papers' })).toHaveAttribute('aria-selected', 'true');
   await page.screenshot({ path: info.outputPath('minimal-mobile.png'), fullPage: true });
+});
+
+test('blue theme gives saved questions priority and keeps the collapsed prompt editable', async ({ page }) => {
+  await page.goto('/');
+  const primary = page.getByRole('button', { name: 'Start Research' });
+  await expect(primary).toHaveCSS('background-color', 'rgb(37, 99, 235)');
+  await primary.hover(); await expect(primary).toHaveCSS('background-color', 'rgb(29, 78, 216)');
+  await primary.focus(); await expect(primary).toHaveCSS('outline-style', 'solid');
+  await expect(primary).toHaveCSS('outline-width', '3px');
+  await expect(page.getByRole('textbox', { name: 'Research request', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'AI in Venture Capital', exact: false }).click();
+  await expect(page.locator('.question-card')).toHaveCount(3);
+  await expect(page.locator('.minimal-sidebar')).toHaveCSS('background-color', 'rgb(15, 23, 42)');
+  await expect(page.locator('.session-list .selected')).toHaveCSS('background-color', 'rgb(30, 41, 59)');
+  await expect(page.locator('.saved-research-editor')).not.toHaveAttribute('open');
+  await expect(page.getByRole('textbox', { name: 'Research request', exact: true })).not.toBeVisible();
+  const card = await page.locator('.question-card').first().boundingBox();
+  expect(card!.y).toBeLessThan(600); expect(card!.y + card!.height).toBeLessThan(1000);
+  expect(await page.locator('.research-results').evaluate(el => !!(el.compareDocumentPosition(document.querySelector('.saved-research-editor')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  // Check actual rendered text/background pairs rather than just palette literals.
+  for (const selector of ['.minimal-brand', '.session-list .selected', '.session-list .selected small', '.question-card h3', '.question-card > p', '.question-card .quiet-label', '.question-card button', '.session-message']) {
+    const ratio = await page.locator(selector).first().evaluate(el => {
+      const rgb = (value: string) => value.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+      const luminance = (color: number[]) => color.map(c => { const n = c / 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4; }).reduce((sum, n, i) => sum + n * [.2126, .7152, .0722][i], 0);
+      let parent: Element | null = el;
+      while (parent && getComputedStyle(parent).backgroundColor === 'rgba(0, 0, 0, 0)') parent = parent.parentElement;
+      const front = luminance(rgb(getComputedStyle(el).color)), back = luminance(rgb(getComputedStyle(parent!).backgroundColor));
+      return (Math.max(front, back) + .05) / (Math.min(front, back) + .05);
+    });
+    expect(ratio, selector).toBeGreaterThanOrEqual(4.5);
+  }
+  await page.locator('.saved-research-editor > summary').focus(); await page.keyboard.press('Enter');
+  const prompt = page.getByRole('textbox', { name: 'Research request', exact: true });
+  await expect(prompt).toBeVisible();
+  await prompt.fill('SYNTHETIC editable research request'); await expect(prompt).toHaveValue('SYNTHETIC editable research request');
+  await page.locator('.research-settings > summary').click();
+  await expect(page.getByLabel('Your research notes')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save changes' })).toBeEnabled();
 });
