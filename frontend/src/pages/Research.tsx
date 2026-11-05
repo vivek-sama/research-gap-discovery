@@ -75,7 +75,7 @@ export default function Research({ id, index, onSaved, onDirty }: { id?: string;
       <div className="composer-actions"><span>{id ? dirty ? 'Unsaved changes' : 'Saved on this device' : 'Saved papers · local workspace'}</span><div><button type="button" className="minimal-secondary" disabled={busy || (!!id && !dirty)} onClick={() => void save()}>Save {id ? 'changes' : 'request'}</button><button className="minimal-primary" disabled={busy || !specs.paper_ids.length || !prompt.trim()} type="submit">{busy ? 'Working…' : 'Start Research'} <Icon name="arrow" size={16}/></button></div></div>
     </form>;
   return <div className={`research-page ${id ? 'research-session' : 'research-home'}`}>
-    <div className="research-intro">{!id ? <><span className="assistant-mark"><Icon name="book" size={26}/></span><h1>What are you researching?</h1><p>Start with a topic. Explore questions grounded in your papers.</p></> : <><p className="quiet-label">Saved research session</p><h1>{saved?.title}</h1></>}</div>
+    <div className="research-intro">{!id ? <><h1>Explore the literature.</h1><p>Find promising research questions from academic papers.</p></> : <><p className="quiet-label">Saved research session</p><h1>{saved?.title}</h1></>}</div>
     {!hasSavedResults && composer}
     {error && <ErrorState message={error}/>}{notice && <p className="session-message" role="status">{notice}</p>}
     {!notice && saved?.message && <p className="session-message">{saved.message}</p>}

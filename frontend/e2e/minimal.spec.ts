@@ -15,7 +15,9 @@ test('home, four papers and actual shaped corrected questions with stable eviden
   const external: string[] = [];
   await context.route('**/*', route => { const url = route.request().url(); if (/^https?:/.test(url) && !url.startsWith('http://127.0.0.1:8766/')) { external.push(url); return route.abort(); } return route.continue(); });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'What are you researching?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Explore the literature.' })).toBeVisible();
+  await expect(page.getByText('Find promising research questions from academic papers.', { exact: true })).toBeVisible();
+  await expect(page.locator('.assistant-mark')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'AI in Venture Capital', exact: false })).toHaveCount(1);
   await page.screenshot({ path: info.outputPath('minimal-home.png'), fullPage: true });
   await page.getByRole('link', { name: 'Paper Library', exact: true }).click();
@@ -107,18 +109,24 @@ test('mobile navigation and keyboard-accessible detail tabs work', async ({ page
   await page.screenshot({ path: info.outputPath('minimal-mobile.png'), fullPage: true });
 });
 
-test('blue theme gives saved questions priority and keeps the collapsed prompt editable', async ({ page }) => {
+test('editorial theme gives saved questions priority and keeps the collapsed prompt editable', async ({ page }) => {
   await page.goto('/');
   const primary = page.getByRole('button', { name: 'Start Research' });
-  await expect(primary).toHaveCSS('background-color', 'rgb(37, 99, 235)');
-  await primary.hover(); await expect(primary).toHaveCSS('background-color', 'rgb(29, 78, 216)');
+  await expect(primary).toHaveCSS('background-color', 'rgb(129, 63, 76)');
+  await primary.hover(); await expect(primary).toHaveCSS('background-color', 'rgb(105, 49, 60)');
   await primary.focus(); await expect(primary).toHaveCSS('outline-style', 'solid');
   await expect(primary).toHaveCSS('outline-width', '3px');
   await expect(page.getByRole('textbox', { name: 'Research request', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'AI in Venture Capital', exact: false }).click();
   await expect(page.locator('.question-card')).toHaveCount(3);
-  await expect(page.locator('.minimal-sidebar')).toHaveCSS('background-color', 'rgb(15, 23, 42)');
-  await expect(page.locator('.session-list .selected')).toHaveCSS('background-color', 'rgb(30, 41, 59)');
+  await expect(page.locator('.minimal-sidebar')).toHaveCSS('background-color', 'rgb(28, 35, 41)');
+  await expect(page.locator('.session-list .selected')).toHaveCSS('background-color', 'rgb(48, 58, 66)');
+  await expect(page.locator('.research-intro h1')).toHaveCSS('font-family', /Georgia/);
+  await expect(page.locator('.question-card h3').first()).toHaveCSS('font-family', /Georgia/);
+  await expect(page.locator('.question-card h3').first()).toHaveCSS('font-weight', '400');
+  const listNumbering = await page.locator('.question-card').first().evaluate(el => ({ increment: getComputedStyle(el).counterIncrement, content: getComputedStyle(el, '::before').content }));
+  expect(listNumbering.increment).toContain('research-question');
+  expect(listNumbering.content).toContain('counter(research-question');
   await expect(page.locator('.saved-research-editor')).not.toHaveAttribute('open');
   await expect(page.getByRole('textbox', { name: 'Research request', exact: true })).not.toBeVisible();
   const card = await page.locator('.question-card').first().boundingBox();

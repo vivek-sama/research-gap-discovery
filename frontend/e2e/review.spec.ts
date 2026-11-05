@@ -167,5 +167,5 @@ test('returning to the assistant preserves the advanced unsaved-review guard', a
   await expect(questions(page).first()).toContainText('Kept in draft');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('link', { name: 'Back to research assistant' }).click();
-  await expect(page.getByRole('heading', { name: 'What are you researching?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Explore the literature.' })).toBeVisible();
 });
