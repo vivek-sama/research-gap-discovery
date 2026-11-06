@@ -6,9 +6,10 @@ import re
 from .consolidation import (CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION,
                             SELECTION_SCHEMA, make_catalog, payload_bytes)
 from .evidence import validate_evidence
-from .paper import (PROMPT_VERSION, PaperAnalyzer, analysis_keys, cached_consolidation,
+from .paper import (PaperAnalyzer, analysis_keys, cached_consolidation,
                     request_body, segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
 from .status import usable_analysis
+from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT
 from discovery.transport import request_cache_key
 from processing.records import ProcessingError, digest, paper_from_dict, stable_id
 
@@ -42,10 +43,10 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
             if len(versions) > 1:
                 raise ProcessingError("Several checkpoint versions exist. Specify --source-version; no version was chosen automatically.")
             source_version = versions[0] if versions else None
-        request_profile=None
+        request_profile=None;prompt=LEGACY_CONTRACT
         if source_version:
             prompt, requested, extraction_version, request_profile = checkpoint_version_parts(source_version)
-            if prompt != PROMPT_VERSION:
+            if prompt not in CONTRACTS:
                 raise ProcessingError("Checkpoint prompt/version is incompatible with the current analyzer.")
             if model and model != requested:
                 raise ProcessingError("Configured model differs from the saved checkpoint model. Automatic model switching is disabled.")
@@ -63,7 +64,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
         chunks = segments(extraction["pages"], size=segment_chars)
         report["expected_segments"] = len(chunks)
         paper = paper_from_dict(acquired["paper"])
-        version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, segment_chars, model or "unconfigured",request_profile)
+        version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, segment_chars, model or "unconfigured",request_profile,contract_version=prompt)
         report["input_key"] = content_key
         saved = {r["key"]: r["record"] for r in rows if r["version"] == version}
         responses, invalid, missing = [], [], []
@@ -91,7 +92,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                                                   and reviewed.get("extraction_version") == extraction["extraction_version"])
         complete = store.get("analysis", ident, analysis_version, content_key) or store.get("analysis", ident, version, content_key)
         if complete and usable_analysis(complete):
-            validate_completion(complete, ident, extraction, model, len(chunks) > 1)
+            validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt==BOUNDED_CONTRACT)
             report["completed_analysis"] = True
         if responses:
             catalog = make_catalog(responses)
@@ -114,7 +115,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                 if cached:
                     cached_consolidation(cached, catalog)
                     report["reusable_consolidation_cache"] = True
-                body = PaperAnalyzer(None,None,"",model,request_profile=request_profile).body(payload, SELECTION_SCHEMA, INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS)
+                body = PaperAnalyzer(None,None,"",model,request_profile=request_profile,contract_version=prompt).body(payload, SELECTION_SCHEMA, INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS)
                 report["http_body_bytes"] = len(json.dumps(body).encode())
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 raw_key = request_cache_key(url, body=body)
@@ -132,6 +133,8 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                 status = int(found[1]) if found else None
             report["last_failure"] = {"stage": event.get("failure_stage", "not_recorded_in_legacy_event"), "http_status": status,
                                       "category": event.get("error_category", "provider_unavailable" if status == 503 else "not_recorded")}
+            if event.get("validation_diagnostics"):
+                report["last_failure"].update(diagnostics=event["validation_diagnostics"],context=event.get("validation_context",{}))
         report["ready_for_consolidation"] = not blockers and report["checkpoint_keys_match"] and len(chunks) > 1 and not report["completed_analysis"]
     except ProcessingError as exc:
         blockers.append(str(exc))

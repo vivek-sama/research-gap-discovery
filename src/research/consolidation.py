@@ -90,7 +90,8 @@ def main(argv=None):
         extraction = source.get("extraction", args.paper_id, report["extraction_version"], acquired["content_hash"])
         store = ProcessingStore(source.path, data)
         transport = ConsolidationOnlyTransport(store, ledger, model, report.get("catalog_digest"))
-        result = PaperAnalyzer(store, transport, key, model, segment_chars=args.segment_chars).analyze(
+        result = PaperAnalyzer(store, transport, key, model, segment_chars=args.segment_chars,
+            contract_version=report.get("source_version", "individual-paper-v2").split(":",1)[0] if report.get("source_version") else "individual-paper-v2").analyze(
             paper_from_dict(acquired["paper"]), extraction, approved=True, free_tier_confirmed=True, submission_authorized=True)
         remaining = LIMITS["gemini_attempts"] - ledger.snapshot()["gemini_attempts"]
         print(json.dumps({"status": result["status"], "analysis_id": result.get("analysis_id"),

@@ -25,6 +25,11 @@ The [full-text recovery and linked revisions guide](docs/intelligent-research-re
 documents bounded multi-source acquisition, offline restart inspection and reuse
 of unchanged paper analyses in explicitly reviewed research updates.
 
+The [individual-paper validation repair](docs/paper-analysis-validation.md) adds
+content-free field diagnostics and the separately versioned `individual-paper-v3`
+generation contract. Select it explicitly for new pilot analysis; historical
+requests, caches and spent allowances remain unchanged. No live test is authorized.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use

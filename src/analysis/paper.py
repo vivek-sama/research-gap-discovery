@@ -8,7 +8,9 @@ import sqlite3
 from discovery.models import DiscoveryError
 from discovery.transport import request_cache_key
 from .evidence import validate_claim, validate_gap, validate_evidence
-from .schema import ANALYSIS_SCHEMA, validate_response
+from .schema import (ANALYSIS_SCHEMA, validate_response, LEGACY_CONTRACT, BOUNDED_CONTRACT,
+    CONTRACTS, BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
+from .response_validation import parse_json, validate_source_quotes
 from .model_provenance import model_provenance
 from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
 from processing.records import ProcessingError, digest, now, paper_id, stable_id
@@ -29,14 +31,16 @@ def checkpoint_version_parts(version):
 
 
 class AnalysisFailure(ProcessingError):
-    def __init__(self, message, code):
+    def __init__(self, message, code, diagnostics=None):
         super().__init__(message)
         self.code = code
+        self.diagnostics = diagnostics or []
 
 
-def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profile=None):
+def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profile=None, *, contract_version=LEGACY_CONTRACT):
     """Keep historical input keys identical for resumption and read-only diagnostics."""
-    version = ":".join([PROMPT_VERSION, model, extraction["extraction_version"]])
+    if contract_version not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
+    version = ":".join([contract_version, model, extraction["extraction_version"]])
     if request_profile:
         version += ":" + request_profile  # New configurations never reuse historical checkpoints.
     source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
@@ -69,8 +73,8 @@ def invalid_citations(validated):
     return [e for c in claims for e in c["evidence"] if e["validation_status"] != "verified_quote"]
 
 
-def request_body(payload, schema, instruction, max_tokens):
-    return {"systemInstruction": {"parts": [{"text": instruction + "\nPrompt version: " + PROMPT_VERSION}]},
+def request_body(payload, schema, instruction, max_tokens, *, contract_version=LEGACY_CONTRACT):
+    return {"systemInstruction": {"parts": [{"text": instruction + "\nPrompt version: " + contract_version}]},
             "contents": [{"parts": [{"text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}],
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
                                  "responseMimeType": "application/json", "responseSchema": schema}}
@@ -139,7 +143,8 @@ empirical validation for a conceptual framework or treat aspirations as results.
 
 
 class PaperAnalyzer:
-    def __init__(self, store, transport, api_key, model, *, segment_chars=SEGMENT_CHARS, request_profile=None):
+    def __init__(self, store, transport, api_key, model, *, segment_chars=SEGMENT_CHARS, request_profile=None,
+                 contract_version=LEGACY_CONTRACT):
         self.store, self.transport = store, transport
         self.api_key, self.model = api_key, model
         if not 1000 <= segment_chars <= 96000:
@@ -148,42 +153,49 @@ class PaperAnalyzer:
         if request_profile not in {None, "flash-lite-minimal-v1"} or (request_profile and model != "gemini-3.5-flash-lite"):
             raise ProcessingError("Unsupported individual-paper model/request profile; no fallback is allowed.")
         self.request_profile = request_profile
+        if contract_version not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
+        self.contract_version = contract_version
         self.last_model_provenance = None
+        self.last_finish_reason = None
 
-    def body(self, payload, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192):
-        value = request_body(payload, schema, instruction, max_tokens)
+    def body(self, payload, schema=None, instruction=None, max_tokens=8192):
+        bounded=self.contract_version==BOUNDED_CONTRACT
+        if schema is None:schema=bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])]) if bounded else ANALYSIS_SCHEMA
+        if instruction is None:instruction=BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS
+        value = request_body(payload, schema, instruction, max_tokens,contract_version=self.contract_version)
         if self.request_profile:
             from research.model_test import FLASH_LITE_PROFILE, wire_body
             value = wire_body(value, FLASH_LITE_PROFILE)
         return value
 
     def _parse_json(self, response, validate=None):
+        self.last_finish_reason=None
         try:
             candidate = response["candidates"][0]
             reason = candidate.get("finishReason")
+            self.last_finish_reason=reason if reason in {"STOP","MAX_TOKENS","SAFETY","RECITATION","OTHER","BLOCKLIST","PROHIBITED_CONTENT","SPII","MALFORMED_FUNCTION_CALL","UNEXPECTED_TOOL_CALL","FINISH_REASON_UNSPECIFIED"} else "unrecognized"
             if reason != "STOP":
-                raise AnalysisFailure("Gemini analysis was truncated or did not finish normally; no completion was saved.", "truncated_response" if reason == "MAX_TOKENS" else "incomplete_response")
+                raise AnalysisFailure("Gemini analysis was truncated or did not finish normally; no completion was saved.", "truncated_response" if reason == "MAX_TOKENS" else "incomplete_response",
+                    [issue("$.candidates[0].finishReason","incomplete_response",{"finish_reason":"STOP"},reason)])
             raw = "".join(part["text"] for part in candidate["content"]["parts"] if "text" in part and not part.get("thought"))
             if self.api_key and self.api_key in raw:
-                raise ValueError()
-            def unique(pairs):
-                result = {}
-                for key, value in pairs:
-                    if key in result:
-                        raise ValueError()
-                    result[key] = value
-                return result
-            value = json.loads(raw, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                raise AnalysisFailure("Provider response failed credential protection; no response was retained.","response_validation",
+                    [issue("$","credential_echo",{"credential_free":True},raw)])
+            value = parse_json(raw)
+        except ValidationFailure as exc:
+            raise AnalysisFailure(str(exc),"invalid_json",exc.diagnostics) from None
         except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
-            raise AnalysisFailure("Gemini returned malformed or invalid analysis JSON; no completion was saved.", "invalid_json") from None
+            raise AnalysisFailure("Gemini returned malformed or invalid analysis JSON; no completion was saved.", "invalid_json",
+                [issue("$.candidates[0].content","invalid_response_envelope",{"structured_text":True},None)]) from None
         if validate:
             try:
                 validate(value)
             except ProcessingError as exc:
-                raise AnalysisFailure("Gemini output validation failed: " + str(exc), "response_validation") from None
+                diagnostics=getattr(exc,"diagnostics",[]) or [issue("$","response_validation",{"valid_selection":True},value)]
+                raise AnalysisFailure(diagnostics[0]["path"]+": "+diagnostics[0]["category"],getattr(exc,"code","response_validation"),diagnostics) from None
         return value
 
-    def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192, validate=validate_response):
+    def _request_json(self, payload, *, schema=None, instruction=None, max_tokens=8192, validate=validate_response):
         response = self.transport.request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
             headers={"x-goog-api-key": self.api_key}, body=self.body(payload, schema, instruction, max_tokens),
@@ -193,7 +205,8 @@ class PaperAnalyzer:
         return value
 
     def _generate(self, payload):
-        return validate_response(self._request_json(payload))
+        check=(lambda v:validate_source_quotes(v,payload["source_fragments"])) if self.contract_version==BOUNDED_CONTRACT else validate_response
+        return check(self._request_json(payload,validate=check))
 
     def _consolidate(self, paper, responses, ident, segment_version, content_key, *, before_request=None):
         catalog = make_catalog(responses)
@@ -231,7 +244,7 @@ class PaperAnalyzer:
         ident = paper_id(paper)
         base = {"paper_id": ident, "paper": paper.to_dict(), "model": self.model,
                 "requested_model": self.model,
-                "prompt_version": PROMPT_VERSION, "analysis_timestamp": now(), "gaps": [],
+                "prompt_version": self.contract_version, "analysis_timestamp": now(), "gaps": [],
                 "errors": [], "warnings": [], "cache_hit": False,
                 "full_text_available": False, "analysis_scope": "none",
                 "extraction_status": extraction.get("status"), "literature_verification_status": "not_performed"}
@@ -256,10 +269,10 @@ class PaperAnalyzer:
                 path = self.store.local_path(extraction["pdf_path"])
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
-            version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile)
+            version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile,contract_version=self.contract_version)
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
-                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1), "cache_hit": True}
+                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version==BOUNDED_CONTRACT), "cache_hit": True}
             raw_segments, model_sources = [], []
             for index, chunk in enumerate(chunks):
                 stage = "segment_analysis"
@@ -267,6 +280,7 @@ class PaperAnalyzer:
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
                     value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars)
+                    if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(value,chunks[index])
                     provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
                     require_approval()
@@ -288,6 +302,7 @@ class PaperAnalyzer:
                 final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key, before_request=require_approval)
             stage = "evidence_validation"
             validate_response(final)
+            if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(final,pages)
             validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
             for key in ("main_findings", "limitations", "future_research"):
                 validated[key] = [validate_claim(item, pages, ident, checksum) for item in final[key]]
@@ -316,6 +331,9 @@ class PaperAnalyzer:
                                 "Local research storage is unavailable. Restore access and resume from the preserved checkpoints/caches." if isinstance(exc, (OSError, sqlite3.Error)) else
                                 "Invalid extraction/analysis structure."],
                         recovery="Saved checkpoints are retained. Run offline diagnostics; a later provider request requires separate authorization. The guided dashboard supports explicit researcher review.")
+            base["validation_diagnostics"]=getattr(exc,"diagnostics",[])
+            base["validation_context"]={"requested_model":self.model,"request_profile":self.request_profile,
+                "analysis_contract":self.contract_version,"provider_finish_reason":self.last_finish_reason}
             try:
                 return self.store.event("analysis", ident, base)
             except (OSError, sqlite3.Error):

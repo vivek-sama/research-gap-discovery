@@ -11,6 +11,7 @@ from processing.records import ProcessingError, ProcessingStore, paper_from_dict
 from research.config import load_environment
 from research.independent_pilot import Pilot
 from processing.readonly import ReadOnlyStore
+from analysis.schema import CONTRACTS, LEGACY_CONTRACT
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -27,6 +28,9 @@ def main(argv=None):
     prepare.add_argument("--expansion-seeds",type=int,default=0);prepare.add_argument("--segment-chars",type=int,default=48000)
     for name in ("status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
+        if name in {"preview","analyze","recover","advance","synthesize","report"}:
+            cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
+                help="Use individual-paper-v3 for bounded new analysis; v2 preserves historical request/cache identities.")
         if name in {"preview","acquire","recover"}:cmd.add_argument("--source-plan")
         if name in {"preview","analyze"}:cmd.add_argument("--available-only",action="store_true")
         if name=="sources":
@@ -82,7 +86,8 @@ def main(argv=None):
                     expansion_seeds=args.expansion_seeds,segment_chars=args.segment_chars,reports_dir=args.reports_dir).summary()
             else:
                 pilot=Pilot(store,args.pilot_id,reports_dir=args.reports_dir,
-                    source_plan=getattr(args,"source_plan",None),available_only=getattr(args,"available_only",False))
+                    source_plan=getattr(args,"source_plan",None),available_only=getattr(args,"available_only",False),
+                    analysis_contract=getattr(args,"analysis_contract",LEGACY_CONTRACT))
                 command=args.command
                 def read_json(path):
                     path=Path(path)

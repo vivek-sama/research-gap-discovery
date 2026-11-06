@@ -13,6 +13,7 @@ from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
 from analysis.paper import PaperAnalyzer, analysis_keys, segments, validate_checkpoint, validate_completion
+from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
@@ -64,7 +65,8 @@ def query_request(topic, keywords):
 class Pilot:
     """Checkpoints are artifacts/events in the existing processing SQLite database."""
     def __init__(self, store, ident, *, reports_dir=None, opener=None, mocked=False,
-                 downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False):
+                 downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False,
+                 analysis_contract=LEGACY_CONTRACT):
         if not re.fullmatch(r"pilot-[a-f0-9]{32}",ident or ""):
             raise ProcessingError("Use a saved pilot ID.")
         self.store, self.ident = store, ident
@@ -72,6 +74,8 @@ class Pilot:
         self.opener, self.mocked = opener, mocked
         self.downloader_options, self.extraction_engine = downloader_options or {}, extraction_engine
         self.source_plan, self.available_only = source_plan, available_only
+        if analysis_contract not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
+        self.analysis_contract=analysis_contract
         if mocked and not self.record()["synthetic"]:
             raise ProcessingError("Mock execution is restricted to synthetic pilot records.")
 
@@ -158,8 +162,8 @@ class Pilot:
                 if self.available_only:continue
                 raise
             chunks=segments(e["pages"],size=r["segment_chars"])
-            version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE)
-            analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE)
+            version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE,contract_version=self.analysis_contract)
+            analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract)
             bodies=[analyzer.body({"paper_title":paper.title,"scope":e["analysis_scope"],
                 "segment":i+1,"segments":len(chunks),"source_fragments":chunk}) for i,chunk in enumerate(chunks)]
             sizes=[len(json.dumps(b).encode()) for b in bodies]
@@ -206,6 +210,8 @@ class Pilot:
         elif stage=="analysis":
             inputs={"papers":self._analysis_plan(),"model":MODEL,"request_profile":PROFILE,
                 "segment_chars":r["segment_chars"],"partial_text_requires_explicit_permission":True}
+            if self.analysis_contract==BOUNDED_CONTRACT:
+                inputs.update(analysis_contract=self.analysis_contract,failure_policy="stop_before_next_paper_after_validation_or_provider_failure")
             if self.available_only:
                 inputs.update(batch_version="available-paper-analysis-v1",selected=r["selected"],
                     missing=[pid for pid in r["selected"] if pid not in {p["paper_id"] for p in inputs["papers"]}])
@@ -240,7 +246,7 @@ class Pilot:
                     if checkpoint:
                         validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"]);saved.append(i+1)
                 completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1)
+                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract==BOUNDED_CONTRACT)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
@@ -413,7 +419,7 @@ class Pilot:
         for item in preview["inputs"]["papers"]:
             p=papers[item["paper_id"]]
             a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1),"cache_hit":True})
+            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract==BOUNDED_CONTRACT),"cache_hit":True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
         key="synthetic-provider-key" if self.mocked else os.environ["GEMINI_API_KEY"]
@@ -429,13 +435,13 @@ class Pilot:
                     checkpoint=self.store.get("analysis_segment",i["paper_id"],i["segment_version"],_chunk_key(i["input_key"],j,chunk))
                     if not checkpoint:raise ProcessingError("Consolidation requires all original segment checkpoints.")
                     responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"]))
-                expected=PaperAnalyzer(self.store,None,key,MODEL,request_profile=PROFILE).body(
+                expected=PaperAnalyzer(self.store,None,key,MODEL,request_profile=PROFILE,contract_version=self.analysis_contract).body(
                     {"paper_title":p.title,"catalog":make_catalog(responses)},SELECTION_SCHEMA,
                     CONSOLIDATION_INSTRUCTION+"\nConsolidation version: "+CONSOLIDATION_VERSION,CONSOLIDATION_OUTPUT_TOKENS)
                 if len(ch)<2 or body!=expected:raise ProcessingError("Analysis request is outside the approved source segments and exact checkpoint consolidation.")
             transport=BoundedTransport(self.store,gate,policy,opener=self.opener)
             try:
-                a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE).analyze(
+                a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract).analyze(
                     paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial)
             except KeyboardInterrupt:
                 self._stage("analysis","interrupted",scope=scope,output=results,error="Interrupted. Inspect checkpoints and immutable request receipts before separately authorizing continuation.")
@@ -443,7 +449,7 @@ class Pilot:
             results.append(a)
             # Available-paper batches continue independent papers; receipts still
             # prevent replay of any failed/uncertain request on restart.
-            if a["status"]!="analyzed" and not self.available_only:break
+            if a["status"]!="analyzed" and (not self.available_only or self.analysis_contract==BOUNDED_CONTRACT):break
         complete=len(results)==len(r["selected"]) and all(a["status"]=="analyzed" for a in results)
         self._stage("analysis","completed" if complete else "partial",scope=scope,output=results,
             error=None if complete else {"category":results[-1].get("error_category"),"http_status":results[-1].get("http_status"),"failure_stage":results[-1].get("failure_stage"),"message":"Analysis incomplete; checkpoints preserved. No automatic retry."})
