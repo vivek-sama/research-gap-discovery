@@ -21,6 +21,10 @@ Historical V4 results and the corrected Test 1 stay unchanged. The
 [independent-paper pilot assessment](docs/independent-pilot-readiness.md) identifies
 remaining access, integration and authorization requirements; no new live run is authorized.
 
+The [full-text recovery and linked revisions guide](docs/intelligent-research-recovery.md)
+documents bounded multi-source acquisition, offline restart inspection and reuse
+of unchanged paper analyses in explicitly reviewed research updates.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use

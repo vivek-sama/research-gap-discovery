@@ -64,13 +64,14 @@ def query_request(topic, keywords):
 class Pilot:
     """Checkpoints are artifacts/events in the existing processing SQLite database."""
     def __init__(self, store, ident, *, reports_dir=None, opener=None, mocked=False,
-                 downloader_options=None, extraction_engine="auto"):
+                 downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False):
         if not re.fullmatch(r"pilot-[a-f0-9]{32}",ident or ""):
             raise ProcessingError("Use a saved pilot ID.")
         self.store, self.ident = store, ident
         self.reports_dir = Path(reports_dir or store.data_dir/"pilot-reports")
         self.opener, self.mocked = opener, mocked
         self.downloader_options, self.extraction_engine = downloader_options or {}, extraction_engine
+        self.source_plan, self.available_only = source_plan, available_only
         if mocked and not self.record()["synthetic"]:
             raise ProcessingError("Mock execution is restricted to synthetic pilot records.")
 
@@ -136,7 +137,8 @@ class Pilot:
 
     def _extraction(self, paper):
         pid=paper_id(paper);r=self.record();a=self.store.get("acquisition",pid)
-        if not a or r["identities"].get(pid) != a.get("content_hash"):
+        from research.fulltext import verified_identity
+        if not a or (r["identities"].get(pid) != a.get("content_hash") and not verified_identity(self.store,paper,a.get("content_hash"))):
             raise ProcessingError("Each selected PDF requires confirmation of source identity and permission.")
         path=self.store.local_path(a["pdf_path"])
         if digest(path.read_bytes()) != a["content_hash"]:
@@ -148,8 +150,14 @@ class Pilot:
 
     def _analysis_plan(self):
         r=self.record();result=[]
+        if r.get("model")!=MODEL or r.get("request_profile")!=PROFILE:
+            raise ProcessingError("This pilot's model configuration is unsupported; incompatible caches cannot be reused.")
         for paper in self._papers():
-            e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"])
+            try:e=self._extraction(paper)
+            except (ProcessingError,OSError):
+                if self.available_only:continue
+                raise
+            chunks=segments(e["pages"],size=r["segment_chars"])
             version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE)
             analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE)
             bodies=[analyzer.body({"paper_title":paper.title,"scope":e["analysis_scope"],
@@ -187,14 +195,24 @@ class Pilot:
             ceiling=3*len(r["queries"])+1+4*r["expansion_seeds"]
         elif stage=="pdfs":
             self._papers()
-            inputs={"permissions":deepcopy(r["pdf_permissions"]),"selected":r["selected"],"max_redirects":3,
-                "policy":"one_permitted_url_per_paper_no_fallback; public_https_only; SSRN_manual_only"}
-            ceiling=4*len(inputs["permissions"])
+            if self.source_plan is not None:
+                from research.fulltext import read_plan
+                inputs={"source_plan":read_plan(self)}
+                ceiling=(1+inputs["source_plan"]["max_redirects"])*len(inputs["source_plan"]["sources"])
+            else:
+                inputs={"permissions":deepcopy(r["pdf_permissions"]),"selected":r["selected"],"max_redirects":3,
+                    "policy":"one_permitted_url_per_paper_no_fallback; public_https_only; SSRN_manual_only"}
+                ceiling=4*len(inputs["permissions"])
         elif stage=="analysis":
             inputs={"papers":self._analysis_plan(),"model":MODEL,"request_profile":PROFILE,
                 "segment_chars":r["segment_chars"],"partial_text_requires_explicit_permission":True}
+            if self.available_only:
+                inputs.update(batch_version="available-paper-analysis-v1",selected=r["selected"],
+                    missing=[pid for pid in r["selected"] if pid not in {p["paper_id"] for p in inputs["papers"]}])
             ceiling=sum(p["segments"]+p["consolidation_requests"] for p in inputs["papers"])
         elif stage=="synthesis":
+            if self.available_only:
+                raise ProcessingError("Synthesis always requires the entire frozen selection; reopen without --available-only.")
             analysis_plan=self._analysis_plan()
             plan=prepare_sources(self._service(),{**self._session_fields(),"synthesis_contract":v5.VERSION})
             if plan["blockers"] or plan.get("kind")!="v5" or not plan.get("analyses"):
@@ -213,7 +231,9 @@ class Pilot:
             "retries":0,"model_fallback":False,"paid_usage_enabled":False,"approval_created":False}
         if stage=="analysis":
             progress=[]
-            for paper,item in zip(self._papers(),inputs["papers"]):
+            papers={paper_id(p):p for p in self._papers()}
+            for item in inputs["papers"]:
+                paper=papers[item["paper_id"]]
                 e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"]);saved=[]
                 for i,chunk in enumerate(chunks):
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
@@ -351,6 +371,9 @@ class Pilot:
         self._stage("pdfs","completed" if len(r["identities"])==len(r["selected"]) else "partial",output={"paper_id":pid,"content_hash":checksum,"identity_confirmed":True})
 
     def acquire(self, approval, ledger):
+        if self.source_plan is not None:
+            from research.fulltext_acquisition import acquire
+            return acquire(self,approval,ledger)
         gate=self._gate("pdfs",approval,ledger);r=self.record();scope=gate.authority.preview["scope_key"];results=[]
         self._stage("pdfs","running",scope=scope)
         for paper in self._papers():
@@ -383,17 +406,20 @@ class Pilot:
 
     def analyze(self, approval, ledger, *, allow_partial=False):
         preview=self.preview("analysis")
+        papers={paper_id(p):p for p in self._papers()}
         if any(p["extraction_status"]!="extracted" for p in preview["inputs"]["papers"]) and not allow_partial:
             raise ProcessingError("Partial extraction requires explicit --allow-partial; no request was sent.")
         cached=[]
-        for p,item in zip(self._papers(),preview["inputs"]["papers"]):
+        for item in preview["inputs"]["papers"]:
+            p=papers[item["paper_id"]]
             a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
             if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1),"cache_hit":True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
         key="synthetic-provider-key" if self.mocked else os.environ["GEMINI_API_KEY"]
         self._stage("analysis","running",scope=scope)
-        for paper,item in zip(self._papers(),preview["inputs"]["papers"]):
+        for item in preview["inputs"]["papers"]:
+            paper=papers[item["paper_id"]]
             e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"])
             def policy(url,params,body,p=paper,i=item,ex=e,ch=chunks):
                 if url!=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent" or params:raise ProcessingError("Analysis model/URL differs from approval.")
@@ -415,7 +441,9 @@ class Pilot:
                 self._stage("analysis","interrupted",scope=scope,output=results,error="Interrupted. Inspect checkpoints and immutable request receipts before separately authorizing continuation.")
                 raise
             results.append(a)
-            if a["status"]!="analyzed":break  # Stop; remaining work requires an explicit continuation.
+            # Available-paper batches continue independent papers; receipts still
+            # prevent replay of any failed/uncertain request on restart.
+            if a["status"]!="analyzed" and not self.available_only:break
         complete=len(results)==len(r["selected"]) and all(a["status"]=="analyzed" for a in results)
         self._stage("analysis","completed" if complete else "partial",scope=scope,output=results,
             error=None if complete else {"category":results[-1].get("error_category"),"http_status":results[-1].get("http_status"),"failure_stage":results[-1].get("failure_stage"),"message":"Analysis incomplete; checkpoints preserved. No automatic retry."})

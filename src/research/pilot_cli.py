@@ -10,6 +10,7 @@ from discovery.models import DiscoveryError
 from processing.records import ProcessingError, ProcessingStore, paper_from_dict, paper_id
 from research.config import load_environment
 from research.independent_pilot import Pilot
+from processing.readonly import ReadOnlyStore
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -24,8 +25,26 @@ def main(argv=None):
     prepare.add_argument("--keyword",action="append",default=[]);prepare.add_argument("--year-from",type=int,default=2020)
     prepare.add_argument("--candidate-limit",type=int,default=20);prepare.add_argument("--analysis-target",type=int,default=5)
     prepare.add_argument("--expansion-seeds",type=int,default=0);prepare.add_argument("--segment-chars",type=int,default=48000)
-    for name in ("status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance"):
+    for name in ("status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
+        if name in {"preview","acquire","recover"}:cmd.add_argument("--source-plan")
+        if name in {"preview","analyze"}:cmd.add_argument("--available-only",action="store_true")
+        if name=="sources":
+            cmd.add_argument("--additional-sources");cmd.add_argument("--output",required=True)
+            cmd.add_argument("--max-redirects",type=int,default=3)
+        if name=="recover":
+            cmd.add_argument("--process-local",action="store_true");cmd.add_argument("--execute",action="store_true")
+            cmd.add_argument("--approval-dir");cmd.add_argument("--env-file");cmd.add_argument("--allow-partial",action="store_true")
+        if name=="update-plan":
+            cmd.add_argument("--additional-papers");cmd.add_argument("--paper-id",action="append")
+            cmd.add_argument("--topic");cmd.add_argument("--segment-chars",type=int);cmd.add_argument("--output",required=True)
+        if name=="apply-update":
+            cmd.add_argument("--plan",required=True);cmd.add_argument("--reviewer",required=True)
+            cmd.add_argument("--confirm-selection",action="store_true")
+        if name=="snapshot-export":cmd.add_argument("--snapshot-key",required=True)
+        if name=="import-revision":
+            cmd.add_argument("--paper-id",required=True);cmd.add_argument("--file",required=True)
+            cmd.add_argument("--confirm-revision",action="store_true")
         if name=="preview":cmd.add_argument("--stage",choices=["queries","discovery","pdfs","analysis","synthesis"],required=True)
         if name=="select":
             cmd.add_argument("--paper-id",action="append",required=True);cmd.add_argument("--reason",required=True)
@@ -55,14 +74,45 @@ def main(argv=None):
             data=Path(args.data_dir).resolve()
             if args.command!="prepare" and not (data/"discovery.sqlite3").is_file():
                 raise ProcessingError("Open the existing pilot data directory; no database was created.")
-            store=ProcessingStore(data/"discovery.sqlite3",data)
+            readonly=args.command in {"status","candidates","preview","sources","update-plan","history","snapshot-export"} or (args.command=="recover" and not args.process_local and not args.execute)
+            store=ReadOnlyStore(data) if readonly else ProcessingStore(data/"discovery.sqlite3",data)
             if args.command=="prepare":
                 result=Pilot.create(store,args.topic,queries=args.query,keywords=args.keyword,start_year=args.year_from,
                     candidate_limit=args.candidate_limit,analysis_target=args.analysis_target,
                     expansion_seeds=args.expansion_seeds,segment_chars=args.segment_chars,reports_dir=args.reports_dir).summary()
             else:
-                pilot=Pilot(store,args.pilot_id,reports_dir=args.reports_dir)
+                pilot=Pilot(store,args.pilot_id,reports_dir=args.reports_dir,
+                    source_plan=getattr(args,"source_plan",None),available_only=getattr(args,"available_only",False))
                 command=args.command
+                def read_json(path):
+                    path=Path(path)
+                    if path.stat().st_size>2_000_000:raise ProcessingError("Input JSON exceeds its bound.")
+                    return json.loads(path.read_text(encoding="utf-8-sig"))
+                def write_new(path,value):
+                    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+                    with path.open("x",encoding="utf-8") as output:json.dump(value,output,ensure_ascii=False,indent=2)
+                if command in {"sources","update-plan","history","snapshot-export","recover"}:
+                    from research.fulltext import make_plan
+                    from research.fulltext_acquisition import recovery,process_local,resume
+                    from research.incremental import propose,history,export_snapshot
+                    if command=="sources":
+                        result=make_plan(pilot,read_json(args.additional_sources) if args.additional_sources else (),max_redirects=args.max_redirects)
+                        write_new(args.output,result)
+                    elif command=="update-plan":
+                        result=propose(pilot,read_json(args.additional_papers) if args.additional_papers else (),selected=args.paper_id,
+                            topic=args.topic,segment_chars=args.segment_chars);write_new(args.output,result)
+                    elif command=="history":result=history(pilot)
+                    elif command=="snapshot-export":result=export_snapshot(pilot,args.snapshot_key)
+                    else:
+                        if args.execute:
+                            if args.env_file:load_environment(args.env_file)
+                            approvals={s:(Path(args.approval_dir)/s/"approval.json",Path(args.approval_dir)/s/"allowance.json") for s in ("pdfs","analysis","synthesis")} if args.approval_dir else {}
+                            with pilot.locked():result=resume(pilot,approvals,allow_partial=args.allow_partial)
+                        elif args.process_local:
+                            with pilot.locked():process_local(pilot)
+                            result=recovery(pilot)
+                        else:result=recovery(pilot)
+                    print(json.dumps(result,indent=2));return 0
                 if command=="preview":
                     print(json.dumps(pilot.preview(args.stage),indent=2));return 0
                 elif command=="candidates":
@@ -84,6 +134,12 @@ def main(argv=None):
                         elif command=="confirm-pdf":pilot.confirm_pdf(args.paper_id,args.sha256,confirm_identity=args.confirm_identity,confirm_permitted=args.confirm_permitted)
                         elif command=="extract":pilot.extract()
                         elif command=="report":pilot.report()
+                        elif command=="apply-update":
+                            from research.incremental import apply_update
+                            pilot=apply_update(pilot,read_json(args.plan),reviewer=args.reviewer,confirm_selection=args.confirm_selection)
+                        elif command=="import-revision":
+                            from research.incremental import import_revision
+                            import_revision(pilot,args.paper_id,args.file,confirm_revision=args.confirm_revision)
                 result=pilot.summary()
         print(json.dumps(result,indent=2));return 0
     except KeyboardInterrupt:

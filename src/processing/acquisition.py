@@ -17,9 +17,10 @@ ACQUISITION_VERSION = "pdf-acquisition-v1"
 
 
 class DownloadError(ProcessingError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, http_status=None):
         super().__init__(message)
         self.status = status
+        self.http_status = http_status
 
 
 def safe_destination(url, resolver=socket.getaddrinfo):
@@ -104,11 +105,11 @@ class PublicPDFDownloader:
                     url = urljoin(url, location)
                     continue  # Validate and pin the next destination independently.
                 if response.status in {401, 403, 429, 451}:
-                    raise DownloadError("access_restricted", f"PDF host denied access (HTTP {response.status}); use authorized manual import.")
+                    raise DownloadError("access_restricted", f"PDF host denied access (HTTP {response.status}); use authorized manual import.", http_status=response.status)
                 if response.status in {404, 410}:
-                    raise DownloadError("pdf_unavailable", f"PDF link unavailable (HTTP {response.status}).")
+                    raise DownloadError("pdf_unavailable", f"PDF link unavailable (HTTP {response.status}).", http_status=response.status)
                 if response.status != 200:
-                    raise DownloadError("download_failed", f"PDF host returned HTTP {response.status}.")
+                    raise DownloadError("download_failed", f"PDF host returned HTTP {response.status}.", http_status=response.status)
                 mime = (response.getheader("Content-Type") or "").split(";", 1)[0].lower().strip()
                 if mime not in {"application/pdf", "application/octet-stream"}:
                     raise DownloadError("invalid_pdf", "PDF response had an unexpected content type; HTML is never accepted.")
@@ -133,6 +134,8 @@ class PublicPDFDownloader:
                 return b"".join(chunks), url
             except DownloadError:
                 raise
+            except TimeoutError:
+                raise DownloadError("timeout", "PDF request timed out; no retry was made.") from None
             except (OSError, http.client.HTTPException):
                 raise DownloadError("download_failed", "PDF network/TLS request failed; no credentials were sent.") from None
             finally:
