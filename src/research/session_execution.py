@@ -271,6 +271,7 @@ class SessionExecution:
             "discovery", "authorization", "actual_provider_attempts", "simulated_provider_attempts", "validation", "completed_at") } | {
             "provider": "Google Gemini", "model": MODEL, "expected_requests": 1 if job["request_key"] else 0,
             "maximum_permitted_requests": 1 if approval or previously_authorized else 0, "independent_free_tier_confirmed": bool(approval) or previously_authorized,
+            "remaining_permitted_requests": 1 if approval else 0,
             "can_execute": not blockers and job["state"] == "prepared", "blockers": blockers,
             "simulated": bool(job.get("simulated") or self.runtime.mocked), "error_category": job.get("error_category"), "quarantine_id": job.get("quarantine_id"),
             "quarantine_status": (job.get("diagnostics") or {}).get("quarantine_status")}

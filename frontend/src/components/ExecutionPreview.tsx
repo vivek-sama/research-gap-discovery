@@ -38,12 +38,13 @@ export default function ExecutionPreview({ sessionId, preview, onComplete }: { s
     <p>{job.actual_provider_attempts} external provider attempts{job.simulated ? ` · ${job.simulated_provider_attempts} simulated attempts` : ''}. Literature verification has not been performed.</p></>;
   if (job.state === 'ready' || job.state === 'ready_report_failed') return <details className="advanced-details"><summary>Research ready — execution details</summary>{job.simulated && <p><strong>SIMULATED offline provider output. This tests software integration, not academic research quality.</strong></p>}{history}{job.state === 'ready_report_failed' && <p>Validated questions were saved, but the report could not be written. Export can be retried without another model request.</p>}</details>;
   return <section className="honest-empty" aria-label="Research execution preview">
-    <h2>{job.can_execute ? 'Your research request is ready.' : 'New research needs authorization'}</h2>
+    <h2>{job.state === 'validation_failed' ? 'Original analysis failed citation validation' : job.state === 'failed' ? 'Original analysis did not complete' : job.can_execute ? 'Your research request is ready.' : 'New research needs authorization'}</h2>
     {job.simulated && <p><strong>SIMULATED provider configuration — synthetic software test only.</strong></p>}
     <p>{job.inventory.length} papers selected. {job.inventory.filter(p => p.status === 'interpretation_available').length} saved paper interpretations available.</p>
     <p>{job.request_key ? 'New cross-paper analysis required.' : 'Source preparation or discovery is required before cross-paper analysis.'}</p>
     {job.request_key && <><p>{job.provider} ({job.model}) would receive the research request, specifications, structured interpretations and verified source excerpts. Full PDFs and private research notes are not part of this synthesis request.</p>
       <p>Expected requests: {job.expected_requests}. Maximum permitted by the recorded budget: {job.maximum_permitted_requests}. No retries or model fallback.</p>
+      <p>Requests remaining in the recorded allowance: {job.remaining_permitted_requests ?? (job.can_execute ? 1 : 0)}.</p>
       <p>Independent free-tier and disabled-billing confirmation: {job.independent_free_tier_confirmed ? job.simulated ? 'simulated fixture attestation only' : 'recorded server-side' : 'not recorded for a new pilot'}. A browser checkbox cannot verify provider billing.</p></>}
     {job.blockers.length > 0 && <ul>{job.blockers.map(b => <li key={b}>{b}</li>)}</ul>}
     <details><summary>Selected source material</summary><ul>{job.inventory.map(p => <li key={p.paper_id}>{p.title} — {p.status === 'interpretation_available' ? p.external_draft ? 'provisional external draft' : 'saved usable analysis' : p.reason || 'individual-paper analysis needed'}{p.extraction_status === 'partial' ? '; partial extraction' : ''}</li>)}</ul></details>

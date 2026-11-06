@@ -15,10 +15,13 @@ export interface ExecutionPreview {
   execution_id: string; request_key: string | null; state: string; stage: string; stages: { stage: string; at: string }[];
   inventory: { paper_id: string; title: string; status: string; extraction_status?: string; external_draft?: boolean; reason?: string }[];
   provider: string; model: string; expected_requests: number; maximum_permitted_requests: number;
+  remaining_permitted_requests?: number;
   independent_free_tier_confirmed: boolean; can_execute: boolean; blockers: string[]; simulated: boolean;
   actual_provider_attempts: number; simulated_provider_attempts: number; validation: string;
   completed_at: string | null; error_category?: string | null; quarantine_id?: string | null; quarantine_status?: string | null;
   discovery?: { status: string; providers?: string[]; required_authorizations?: string[]; pdf_policy?: string; reason?: string } | null;
 }
 export interface SessionDetail extends SavedSession { questions: SessionQuestion[]; execution?: ExecutionPreview | null;
+  recovery?: { derived_id: string; original_execution_state: string; correction_acceptance: string; local_validation: string;
+    changes: { path: string; original: unknown; replacement: unknown; rationale: string }[]; original_diagnosis: unknown };
   provenance?: { label: string; origin: string; derived_id: string; original_input_key: string; correction_count: number; source_label?: string; simulated?: boolean } }

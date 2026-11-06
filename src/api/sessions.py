@@ -182,6 +182,10 @@ class ResearchSessions:
         if type(body["revision"]) is not int:
             raise APIError("Reload this session before starting.")
         current = self._get(ident)
+        if (current.get("result_reference") or {}).get("origin") == "session_recovery":
+            from research.session_recovery import load
+            load(self, current)
+            return self._write(current, body["revision"])
         try:
             saved = self._saved_run()
         except (ProcessingError, APIError, OSError, ValueError, KeyError, TypeError):
@@ -217,6 +221,19 @@ class ResearchSessions:
     def detail(self, ident):
         record = self._get(ident)
         result = None
+        if (record.get("result_reference") or {}).get("origin") == "session_recovery":
+            from research.session_recovery import load
+            packet = load(self, record)
+            response = self._generated_detail(record, packet)
+            corrected = packet["model_result"]
+            audit = corrected["correction_record"]
+            response["provenance"].update(label=corrected["label"], origin=audit["origin"],
+                original_input_key=audit["original_input_key"], correction_count=len(audit["changes"]),
+                correction_acceptance="pending", source_label="Live-pilot draft recovered through offline corrections from provisional external ChatGPT-assisted source interpretations.")
+            response["recovery"] = {"derived_id": corrected["derived_id"], "original_execution_state": "validation_failed",
+                "correction_acceptance": "pending", "local_validation": "passed_citation_checks_only",
+                "original_diagnosis": audit["original_diagnosis"], "changes": audit["changes"]}
+            return response
         if (record.get("result_reference") or {}).get("origin") == "execution":
             packet = self.execution.result(record)
             return self._generated_detail(record, packet)
@@ -259,7 +276,10 @@ class ResearchSessions:
         self.detail(ident)  # Revalidate current sources, immutable reference and specs.
         if not record["result_reference"]:
             raise APIError("This session has no compatible research results to export.", 409)
-        if record["result_reference"].get("origin") == "execution":
+        if record["result_reference"].get("origin") == "session_recovery":
+            from research.session_recovery import load
+            run = load(self, record)["run"]
+        elif record["result_reference"].get("origin") == "execution":
             run = self.execution.result(record)["run"]
         else:
             run, _ = self._saved_run(record["result_reference"])

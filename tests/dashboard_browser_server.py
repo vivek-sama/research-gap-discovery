@@ -39,7 +39,7 @@ class FixtureHandler(Handler):
             assert self.server.service.source["kind"] == "synthetic"
             assert self.server.service.source["label"] == "Synthetic browser fixture"
             body = self._body()
-            self.server.service = fixture_service(self.server.fixture_root / str(uuid4()), external=body.get("external") is True, minimal=body.get("minimal") is True)
+            self.server.service = fixture_service(self.server.fixture_root / str(uuid4()), external=body.get("external") is True, minimal=body.get("minimal") is True, recovery=body.get("recovery") is True)
             self._json(200, {"reset": True})
             return
         if self.path == "/__fixture_restart" and self.command == "POST":
@@ -57,10 +57,16 @@ class FixtureHandler(Handler):
         return super()._route()
 
 
-def fixture_service(root, *, external=False, minimal=False):
+def fixture_service(root, *, external=False, minimal=False, recovery=False):
     if minimal:
         from minimal_fixtures import minimal_fixture
-        return minimal_fixture(root)
+        service = minimal_fixture(root)
+        if recovery:
+            from session_recovery_fixtures import failed_session
+            from research.session_recovery import recover
+            record, plan, _, _ = failed_session(service)
+            recover(service.sessions, record["session_id"], plan["request_key"], plan)
+        return service
     store = ProcessingStore(root / "data/discovery.sqlite3", root / "data")
     if external:
         document, manifest = external_fixture(store)

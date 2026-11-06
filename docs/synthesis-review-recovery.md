@@ -168,3 +168,37 @@ remain unchanged. The derived interpretations and supplied lead metadata still
 need researcher review. No new API request, verification search, PDF acquisition,
 academic approval or complete literature review occurred. No frontend changed, so
 frontend/browser tests are outside this recovery milestone.
+
+## Recover a failed saved research session
+
+The newer session pathway uses `research.session_recovery`, rather than the
+benchmark-specific commands above. From the repository root with `PYTHONPATH=src`:
+
+```powershell
+python -m research.session_recovery inspect --session-id SESSION_ID --quarantine-id REQUEST_KEY
+python -m research.session_recovery recover --session-id SESSION_ID --quarantine-id REQUEST_KEY --plan data/PRIVATE_PLAN.json
+.\start-dashboard.cmd
+```
+
+Supply the actual stable IDs and an explicitly reviewed private plan. The plan
+must bind `session_id`, `execution_id`, `request_key` and `source_key`, plus the
+existing correction contract's response/catalog digests and field replacements.
+Every change needs the exact original value and a rationale. This command never
+calls providers, reserves attempts or changes allowances. It reuses the unchanged
+V4 validator and deterministic evidence attachments; mechanical citation checks
+cannot decide whether a research interpretation is academically defensible.
+
+The result has its own corrected identity and private plan, HTML, Excel and JSON
+under the workspace's `research-sessions/SOURCE_ID/r/DERIVED_ID_PREFIX/` directory.
+It adds a separate result reference to the existing session, retaining prompt,
+specifications, notes, prior revisions and the failed original execution. It never
+promotes corrections into the Gemini response cache. In the assistant, open the
+saved session, inspect each question's existing tabs, expand the failed execution
+or advanced correction history, and use Export. Restarting uses the saved result;
+no authorized-research startup flag is needed for recovery or review.
+
+The live-pilot recovery was checked with 466 Python tests, 44 frontend tests and
+10 relevant synthetic browser tests. A separate actual-data browser check opened
+all three corrected Test 1 questions, their evidence/PDF references, HTML/Excel
+exports and the same session after backend service reinitialization. Correction
+acceptance, researcher approval and literature verification remain pending.

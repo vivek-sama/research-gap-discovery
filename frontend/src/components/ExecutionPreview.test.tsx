@@ -36,3 +36,10 @@ it('invalid evidence has a visible failure and no retry or success control', () 
   expect(html).toContain('role="alert"'); expect(html).toContain('unknown_claim'); expect(html).toContain('quarantine');
   expect(html).not.toContain('Authorize and run'); expect(html).not.toContain('Research ready');
 });
+
+it('a consumed authorization is shown as zero remaining rather than another available request', () => {
+  const html = renderToStaticMarkup(<ExecutionPreview sessionId="synthetic" preview={{ ...preview, state: 'validation_failed', actual_provider_attempts: 1, maximum_permitted_requests: 1, remaining_permitted_requests: 0 }} onComplete={() => {}}/>);
+  expect(html).toContain('Original analysis failed citation validation');
+  expect(html).toContain('Requests remaining in the recorded allowance: 0.');
+  expect(html).not.toContain('Authorize and run analysis');
+});
