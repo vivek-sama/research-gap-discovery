@@ -21,7 +21,9 @@ ANALYSIS_SCHEMA = {"type": "OBJECT", "properties": {
 
 LEGACY_CONTRACT = "individual-paper-v2"
 BOUNDED_CONTRACT = "individual-paper-v3"
-CONTRACTS = (LEGACY_CONTRACT, BOUNDED_CONTRACT)
+RECOVERY_CONTRACT = "individual-paper-v4"
+STRICT_CONTRACTS = (BOUNDED_CONTRACT, RECOVERY_CONTRACT)
+CONTRACTS = (LEGACY_CONTRACT, *STRICT_CONTRACTS)
 MAX_DIAGNOSTICS = 64
 
 
@@ -147,3 +149,14 @@ findings. Distinguish conceptual proposals from measured empirical results.
 Do not infer literature-wide absence, novelty, or verification. All interpretations
 are provisional and require human review. Do not fill optional arrays to a quota.
 """
+
+
+# Preserve the exact v3 instructions for historical request/hash reconstruction.
+RECOVERY_INSTRUCTIONS = BOUNDED_INSTRUCTIONS.replace(
+    "Use SHORT complete passages, preferably <=200 characters, without changing any\nsource characters.",
+    "Target 100-180 characters per quotation; shorter complete passages are also valid.\n"
+    "The hard maximum remains 300 characters AND 50 whitespace words. Select SHORT,\n"
+    "complete supporting passages, preserving qualifications and their meaning.\n"
+    "Quotations must be verbatim: never paraphrase, invent evidence, join separate\n"
+    "passages, or insert ellipses. Use the exact physical PDF page number. If no\n"
+    "concise verbatim passage supports the interpretation, return evidence [].")

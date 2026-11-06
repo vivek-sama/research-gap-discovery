@@ -9,8 +9,10 @@ from discovery.models import DiscoveryError
 from discovery.transport import request_cache_key
 from .evidence import validate_claim, validate_gap, validate_evidence
 from .schema import (ANALYSIS_SCHEMA, validate_response, LEGACY_CONTRACT, BOUNDED_CONTRACT,
-    CONTRACTS, BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
+    CONTRACTS, STRICT_CONTRACTS, RECOVERY_CONTRACT, RECOVERY_INSTRUCTIONS,
+    BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
 from .response_validation import parse_json, validate_source_quotes
+from .quote_recovery import recover_quotes
 from .model_provenance import model_provenance
 from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
 from processing.records import ProcessingError, digest, now, paper_id, stable_id
@@ -157,11 +159,14 @@ class PaperAnalyzer:
         self.contract_version = contract_version
         self.last_model_provenance = None
         self.last_finish_reason = None
+        self.last_quote_recovery = []
 
     def body(self, payload, schema=None, instruction=None, max_tokens=8192):
-        bounded=self.contract_version==BOUNDED_CONTRACT
+        bounded=self.contract_version in STRICT_CONTRACTS
         if schema is None:schema=bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])]) if bounded else ANALYSIS_SCHEMA
-        if instruction is None:instruction=BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS
+        if instruction is None:
+            instruction=(RECOVERY_INSTRUCTIONS if self.contract_version==RECOVERY_CONTRACT
+                         else BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS)
         value = request_body(payload, schema, instruction, max_tokens,contract_version=self.contract_version)
         if self.request_profile:
             from research.model_test import FLASH_LITE_PROFILE, wire_body
@@ -189,7 +194,9 @@ class PaperAnalyzer:
                 [issue("$.candidates[0].content","invalid_response_envelope",{"structured_text":True},None)]) from None
         if validate:
             try:
-                validate(value)
+                checked = validate(value)
+                if isinstance(checked, dict):
+                    value = checked
             except ProcessingError as exc:
                 diagnostics=getattr(exc,"diagnostics",[]) or [issue("$","response_validation",{"valid_selection":True},value)]
                 raise AnalysisFailure(diagnostics[0]["path"]+": "+diagnostics[0]["category"],getattr(exc,"code","response_validation"),diagnostics) from None
@@ -205,7 +212,14 @@ class PaperAnalyzer:
         return value
 
     def _generate(self, payload):
-        check=(lambda v:validate_source_quotes(v,payload["source_fragments"])) if self.contract_version==BOUNDED_CONTRACT else validate_response
+        self.last_quote_recovery = []
+        def recover(value):
+            corrected, audit = recover_quotes(value, payload["source_fragments"])
+            if audit:self.last_quote_recovery = audit
+            return corrected
+        check=(recover if self.contract_version==RECOVERY_CONTRACT else
+               (lambda v:validate_source_quotes(v,payload["source_fragments"]))
+               if self.contract_version in STRICT_CONTRACTS else validate_response)
         return check(self._request_json(payload,validate=check))
 
     def _consolidate(self, paper, responses, ident, segment_version, content_key, *, before_request=None):
@@ -251,6 +265,7 @@ class PaperAnalyzer:
         if self.request_profile:
             base["request_profile"] = self.request_profile
         stage = "source_validation"
+        recovery_audits = []
         def require_approval():
             if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
                 raise AnalysisFailure("Paid API usage is disabled; no analysis requests were made.", "authorization")
@@ -272,7 +287,7 @@ class PaperAnalyzer:
             version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile,contract_version=self.contract_version)
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
-                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version==BOUNDED_CONTRACT), "cache_hit": True}
+                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version in STRICT_CONTRACTS), "cache_hit": True}
             raw_segments, model_sources = [], []
             for index, chunk in enumerate(chunks):
                 stage = "segment_analysis"
@@ -280,7 +295,8 @@ class PaperAnalyzer:
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
                     value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars)
-                    if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(value,chunks[index])
+                    if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(value,chunks[index])
+                    segment_recovery = checkpoint.get("quote_recovery_audit", [])
                     provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
                     require_approval()
@@ -288,10 +304,14 @@ class PaperAnalyzer:
                                             "segment": index + 1, "segments": len(chunks), "source_fragments": chunk})
                     # Persist completed segments, so a later quota failure is resumable.
                     provenance = self.last_model_provenance
+                    segment_recovery = self.last_quote_recovery
+                    recovery_record = {"quote_recovery_audit":segment_recovery} if self.contract_version==RECOVERY_CONTRACT else {}
                     self.store.put("analysis_segment", ident, version, chunk_key, {"response": value, "model_provenance": provenance,
                         "segment_number": index + 1, "total_segments": len(chunks), "source_pdf_hash": checksum,
                         "extraction_version": extraction["extraction_version"], "segment_chars": self.segment_chars,
-                        "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk]})
+                        "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk], **recovery_record})
+                recovery_audits.extend({**a,"segment_number":index+1,"source_pdf_hash":checksum,
+                    "extraction_version":extraction["extraction_version"]} for a in segment_recovery)
                 raw_segments.append(value)
                 model_sources.append(provenance)
             if len(raw_segments) == 1:
@@ -302,7 +322,7 @@ class PaperAnalyzer:
                 final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key, before_request=require_approval)
             stage = "evidence_validation"
             validate_response(final)
-            if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(final,pages)
+            if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(final,pages)
             validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
             for key in ("main_findings", "limitations", "future_research"):
                 validated[key] = [validate_claim(item, pages, ident, checksum) for item in final[key]]
@@ -312,6 +332,10 @@ class PaperAnalyzer:
                 raise AnalysisFailure("Selected consolidation citations do not match the original physical PDF pages. Check source evidence or use explicit researcher review; no completed analysis was saved.", "invalid_citations")
             warnings = list(extraction.get("warnings", []))
             warnings.append("Quote matching verifies text location only. Findings, explicit attribution, inferred questions and importance require human review.")
+            if self.contract_version==RECOVERY_CONTRACT:
+                base["quote_recovery_audit"] = recovery_audits
+                if recovery_audits:
+                    warnings.append("Source-verified quotations were mechanically shortened without removing distinct wording; inspect quote_recovery_audit and original source offsets. Researcher approval remains pending.")
             base.update(**validated, status="analyzed", content_hash=checksum,
                         analysis_id="analysis-" + stable_id(ident, analysis_version, content_key), consolidation=consolidation,
                         extraction_version=extraction["extraction_version"], segments=len(chunks),

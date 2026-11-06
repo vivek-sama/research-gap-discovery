@@ -123,3 +123,78 @@ protection, strict source citations, no invalid cache promotion, batch stop rule
 read-only previews, version separation and compatible checkpoint recovery. They
 do not establish real model reliability; the next separately authorized run is
 needed to evaluate that. No live request is part of this repair.
+
+## V4: concise quotations and conservative local recovery
+
+The subsequent v3 Perazzo request returned HTTP 200 / STOP but failed at
+`$.main_findings[1].evidence[0].quote`: 307 characters against the unchanged
+300-character limit. The batch stopped before Bai/Zhao. The original receipt and
+1/2 allowance remain unchanged; the unused balance does not authorize a changed
+request. The rejected body was not retained and cannot be recovered retrospectively.
+
+`individual-paper-v4` is a **new individual-paper contract**, distinct from the
+historical V4 cross-paper synthesis. V2/v3 prompts, request bodies and namespaces
+remain intact. Its prompt targets 100–180 characters per quotation, shorter where
+appropriate, with a hard maximum of 300 characters and 50 words. It asks for short,
+complete verbatim support, intact qualifications and original physical pages,
+without paraphrasing, invented support, joined passages or inserted ellipses.
+Unsupported interpretations must use empty evidence arrays.
+
+`analysis.quote_recovery` runs before rejecting a v4 response solely for overlong
+quotations. It first requires every structural error to be a quotation's character
+limit, then checks the **entire original quote as a literal substring of the cited
+page fragment**. It never searches other pages or joins separate fragments.
+Automatic shortening is limited to:
+
+- Removing surrounding whitespace, retaining every word and punctuation mark.
+- Keeping one copy of an exactly repeated complete sentence, retaining all distinct
+  wording and qualifications. The entire quote must consist of 2–4 identical
+  sentences; approximate repetitions or additional sentences are rejected.
+
+These rules deliberately do not attempt general semantic entailment. Python
+cannot reliably decide whether deleting a distinct sentence or clause preserves
+support for a claim. Such cuts, arbitrary word truncation, qualifiers near the
+end, unknown wording, wrong pages, other schema errors, >50-word quotations and
+originals over 1,200 characters remain failures for researcher review. The historical
+307-character response is unavailable; we cannot assert this rule would accept it.
+
+Both original and shortened text must match the same supplied fragment literally;
+the retained version then passes the unchanged response and citation validators.
+Ordinary citations retain the existing whitespace-normalized location checks.
+Any remaining failure discards all proposed corrections, prevents trusted caching
+and checkpoint creation, and stops the batch. No retry or new provider call is
+introduced. Neither claim wording nor page references change.
+
+Accepted checkpoints and analyses retain a bounded `quote_recovery_audit` with
+method, rationale, original/retained character counts and SHA-256 digests, physical
+page and extraction offsets. Parent checkpoint lineage and analysis audits bind
+these to the exact PDF hash and extraction version. Original wording is retrievable
+from the immutable extraction using these offsets; the audit logs no quotations,
+full documents, rejected response bodies or credentials. Corrections produce a
+visible analysis warning. Existing successful-response caches preserve provider
+wording and are revalidated through the same recovery rules on reuse. No historical
+cache, source record or finding is rewritten.
+
+All results remain provisional, with researcher approval and literature verification
+pending. Literal matching proves text location, not academic truth or semantic
+support; human review remains necessary even for unchanged quotations.
+
+Prepare the new exact scope offline:
+
+```powershell
+& $python -m research.pilot_cli preview --pilot-id $pilot --stage analysis --available-only --analysis-contract individual-paper-v4
+```
+
+The existing available-only workflow still has two ready papers and no separately
+scoped single-paper selector. Its smallest compatible preview therefore includes
+Perazzo/Dameri and Bai/Zhao, one segment each and no consolidation: at most two
+attempts, stopping on the first failure. A new matching approval/allowance and source
+sharing consent are required. This repair creates neither and executes no requests.
+The full frozen five-paper selection remains required for V5 synthesis.
+
+Run the synthetic recovery fixtures with
+`python -m unittest test_quote_recovery test_analysis_validation -v`, followed by
+the complete Python regression suite above. Fixtures cover 180/299/300 characters,
+recoverable/unrecoverable 307-character quotes, qualifications, source/page errors,
+immutable originals, audited checkpoint/cache reuse, strict version separation,
+and failure-before-second-request behavior. No real model reliability is claimed.

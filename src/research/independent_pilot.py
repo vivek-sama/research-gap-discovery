@@ -13,7 +13,7 @@ from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
 from analysis.paper import PaperAnalyzer, analysis_keys, segments, validate_checkpoint, validate_completion
-from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, CONTRACTS
+from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, STRICT_CONTRACTS, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
@@ -210,7 +210,7 @@ class Pilot:
         elif stage=="analysis":
             inputs={"papers":self._analysis_plan(),"model":MODEL,"request_profile":PROFILE,
                 "segment_chars":r["segment_chars"],"partial_text_requires_explicit_permission":True}
-            if self.analysis_contract==BOUNDED_CONTRACT:
+            if self.analysis_contract in STRICT_CONTRACTS:
                 inputs.update(analysis_contract=self.analysis_contract,failure_policy="stop_before_next_paper_after_validation_or_provider_failure")
             if self.available_only:
                 inputs.update(batch_version="available-paper-analysis-v1",selected=r["selected"],
@@ -246,7 +246,7 @@ class Pilot:
                     if checkpoint:
                         validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"]);saved.append(i+1)
                 completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract==BOUNDED_CONTRACT)
+                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract in STRICT_CONTRACTS)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
@@ -419,7 +419,7 @@ class Pilot:
         for item in preview["inputs"]["papers"]:
             p=papers[item["paper_id"]]
             a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract==BOUNDED_CONTRACT),"cache_hit":True})
+            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract in STRICT_CONTRACTS),"cache_hit":True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
         key="synthetic-provider-key" if self.mocked else os.environ["GEMINI_API_KEY"]
@@ -449,7 +449,7 @@ class Pilot:
             results.append(a)
             # Available-paper batches continue independent papers; receipts still
             # prevent replay of any failed/uncertain request on restart.
-            if a["status"]!="analyzed" and (not self.available_only or self.analysis_contract==BOUNDED_CONTRACT):break
+            if a["status"]!="analyzed" and (not self.available_only or self.analysis_contract in STRICT_CONTRACTS):break
         complete=len(results)==len(r["selected"]) and all(a["status"]=="analyzed" for a in results)
         self._stage("analysis","completed" if complete else "partial",scope=scope,output=results,
             error=None if complete else {"category":results[-1].get("error_category"),"http_status":results[-1].get("http_status"),"failure_stage":results[-1].get("failure_stage"),"message":"Analysis incomplete; checkpoints preserved. No automatic retry."})

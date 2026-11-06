@@ -9,7 +9,7 @@ from .evidence import validate_evidence
 from .paper import (PaperAnalyzer, analysis_keys, cached_consolidation,
                     request_body, segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
 from .status import usable_analysis
-from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT
+from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT, STRICT_CONTRACTS
 from discovery.transport import request_cache_key
 from processing.records import ProcessingError, digest, paper_from_dict, stable_id
 
@@ -92,7 +92,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                                                   and reviewed.get("extraction_version") == extraction["extraction_version"])
         complete = store.get("analysis", ident, analysis_version, content_key) or store.get("analysis", ident, version, content_key)
         if complete and usable_analysis(complete):
-            validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt==BOUNDED_CONTRACT)
+            validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt in STRICT_CONTRACTS)
             report["completed_analysis"] = True
         if responses:
             catalog = make_catalog(responses)
