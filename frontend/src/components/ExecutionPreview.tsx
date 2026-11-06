@@ -52,7 +52,7 @@ export default function ExecutionPreview({ sessionId, preview, onComplete }: { s
     {job.quarantine_status && !job.quarantine_id && <p role="alert">The invalid response could not be retained in private quarantine ({job.quarantine_status}). It was excluded from results and the trusted cache.</p>}
     {error && <ErrorState message={error}/>}
     {history}
-    {job.request_key && !finished(job.state) && <fieldset className="paper-selection" disabled={!job.can_execute || active || job.state === 'running'}><legend>Explicit request authorization</legend>
+    {job.request_key && !finished(job.state) && <fieldset className="paper-selection" disabled={active || job.state === 'running'}><legend>Explicit request authorization</legend>
       <div className="research-fields"><label>Reviewer name<input maxLength={160} value={reviewer} onChange={e => setReviewer(e.target.value)}/></label></div>
       <label><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/><span>I authorize this single model request within the separately recorded allowance.</span></label>
       <label><input type="checkbox" checked={sharing} onChange={e => setSharing(e.target.checked)}/><span>I authorize submitting the selected structured interpretations and excerpts to this provider.</span></label>

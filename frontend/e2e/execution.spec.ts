@@ -9,6 +9,28 @@ test.beforeEach(async ({ request }) => {
   expect(reset.ok()).toBe(true);
 });
 
+test('blocked authorization accepts reviewer information without submitting or bypassing the budget', async ({ page, request }, info) => {
+  const submissions: string[] = [];
+  page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/execute')) submissions.push(r.url()); });
+  await page.goto('/');
+  await page.getByRole('textbox', { name: 'Research request', exact: true }).fill('SYNTHETIC blocked authorization input test.');
+  await page.getByRole('button', { name: 'Start Research' }).click();
+  const preview = page.getByRole('region', { name: 'Research execution preview' });
+  await expect(preview).toContainText('Maximum permitted by the recorded budget: 0');
+  const reviewer = preview.getByLabel('Reviewer name');
+  await expect(reviewer).toBeEditable(); await reviewer.fill('Synthetic researcher');
+  for (const checkbox of await preview.getByRole('checkbox').all()) {
+    await expect(checkbox).toBeEnabled(); await checkbox.check(); await expect(checkbox).toBeChecked();
+  }
+  await expect(reviewer).toHaveValue('Synthetic researcher');
+  await expect(preview.getByRole('button', { name: 'Authorize and run analysis' })).toBeDisabled();
+  await page.screenshot({ path: info.outputPath('synthetic-blocked-authorization-editable.png'), fullPage: true });
+  const detail = await request.get(`/api/research-sessions/${page.url().split('/').pop()}`).then(r => r.json());
+  expect(detail.execution.can_execute).toBe(false); expect(detail.execution.authorization).toBe('not_granted');
+  expect(detail.execution.actual_provider_attempts).toBe(0); expect(detail.execution.simulated_provider_attempts).toBe(0);
+  expect(detail.questions).toEqual([]); expect(submissions).toEqual([]);
+});
+
 test('new request executes offline, validates new questions, persists and exports without a second request', async ({ page, context, request, browser }, info) => {
   const external: string[] = [];
   await context.route('**/*', route => {

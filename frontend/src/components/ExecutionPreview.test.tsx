@@ -14,8 +14,15 @@ it('blocked preview explains source reuse and billing confirmation without creat
   const html = renderToStaticMarkup(<ExecutionPreview sessionId="synthetic" preview={preview} onComplete={() => {}}/>);
   expect(html).toContain('provisional external draft'); expect(html).toContain('New cross-paper analysis required');
   expect(html).toContain('A browser checkbox cannot verify provider billing'); expect(html).toContain('No separately approved allowance');
-  expect(html).toContain('<fieldset class="paper-selection" disabled=""'); expect(html).not.toContain('type="number"');
+  expect(html).toContain('<fieldset class="paper-selection">'); expect(html).not.toContain('type="number"');
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Authorize and run analysis<\/button>/);
   expect(html).not.toContain('progressbar'); expect(html).not.toContain('100%');
+});
+
+it('an in-flight execution still locks its authorization inputs against resubmission', () => {
+  const html = renderToStaticMarkup(<ExecutionPreview sessionId="synthetic" preview={{ ...preview, state: 'running' }} onComplete={() => {}}/>);
+  expect(html).toContain('<fieldset class="paper-selection" disabled=""');
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Authorize and run analysis<\/button>/);
 });
 
 it('synthetic completed output remains explicitly simulated and unverified', () => {
