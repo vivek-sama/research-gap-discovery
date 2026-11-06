@@ -16,16 +16,18 @@ from .ranking import RUBRIC_VERSION, rank_candidates
 def exploratory_synthesis(result, catalog):
     """Adapt validated V4 to the existing verification/ranking contract, never approve it."""
     from analysis import exploratory_crosspaper as v4
+    from analysis import citation_synthesis as v5
     from reporting.exploratory import validate_result
-    if result is not None and (validate_result(result) is not v4 or result["source_catalog"] != catalog):
+    contract = validate_result(result) if result is not None else v4
+    if result is not None and (contract not in {v4,v5} or result["source_catalog"] != catalog):
         raise ProcessingError("Exploratory workflow requires V4 and the exact current validated source catalog.")
     source = deepcopy(catalog)
     for claim in source["claims"].values():
         original = claim["interpretation"]
         claim.update(type="gap" if claim["role"] == "gaps" else claim["role"],
             text=original.get("question", original.get("text")), gap_kind=original.get("kind"),
-            source_validation_status="source_quote_located_interpretation_pending", researcher_approved=False,
-            source_analysis_status="external_draft_not_pipeline_analysis")
+            source_validation_status="source_quote_located_interpretation_pending", researcher_approved=claim.get("researcher_approved",False) if contract is v5 else False,
+            source_analysis_status="external_draft_not_pipeline_analysis" if contract is v4 else claim.get("source_analysis_status", "provisional_external_draft"))
     candidates = []
     for opportunity in result["synthesis"]["opportunities"] if result else []:
         statements = [opportunity[k] for k in ("relationship", "established", "unanswered")]
@@ -38,7 +40,7 @@ def exploratory_synthesis(result, catalog):
             "evidence_ids": eids, "source_paper_ids": opportunity["supporting_paper_ids"],
             "supporting_evidence": [deepcopy(source["evidence"][e]) for e in eids],
             "rationale": opportunity["relationship"]["text"], "uncertainty": opportunity["uncertainty"],
-            "origin": "exploratory_V4_inference_from_external_ChatGPT_drafts", "adequately_supported": True,
+            "origin": "exploratory_V4_inference_from_external_ChatGPT_drafts" if contract is v4 else "V5_locally_checked_interpretation_not_reviewed", "adequately_supported": True,
             "source_gap_kinds": sorted({source["claims"][c]["gap_kind"] for c in cids if source["claims"][c]["gap_kind"]}),
             "methodology_suggestions": opportunity["methodology"], "importance_basis": "exploratory",
             "importance_reason": "Exploratory rubric baseline; academic importance has not been independently assessed. " + opportunity["relationship"]["text"],
@@ -47,10 +49,10 @@ def exploratory_synthesis(result, catalog):
             "human_review_status": "pending", "verification_status": "uncertain",
             "warnings": ["External source drafts and cross-paper inference are unapproved. Quote location does not establish meaning.",
                 "Importance and feasibility use conservative existing-rubric baselines until independently assessed."]})
-    return {"methodology_version": v4.VERSION, "prompt_version": v4.VERSION,
+    return {"methodology_version": contract.VERSION, "prompt_version": contract.VERSION,
         "model": result["requested_model"] if result else None, "catalog": source, "candidates": candidates,
-        "status": "validated_exploratory_pending_review" if result else "not_run",
-        "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions."]}
+        "status": "partial_review_not_validated_synthesis" if result and result.get("execution_mode") == "partial_review" else "validated_exploratory_pending_review" if result else "not_run",
+        "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions." if contract is v4 else "V5 citation identity/role checks do not establish academic support; researcher review is pending."]}
 
 
 def literature_records(discovery, analyses, verification):
@@ -125,8 +127,8 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                     known.add(study["paper_id"])
     papers = literature_records(discovery, all_analyses, verification)
     if exploratory_catalog is not None:
-        source_papers = [{**p, "paper_id": pid, "analysis_scope": "external_draft_full_pdf" if p["extraction_status"] == "extracted" else "external_draft_partial_pdf",
-            "analysis_status": "external_draft_not_pipeline_analysis"} for pid, p in exploratory_catalog["papers"].items()]
+        source_papers = [{**p, "paper_id": pid, "analysis_scope": p.get("analysis_scope", "external_draft_full_pdf" if p["extraction_status"] == "extracted" else "external_draft_partial_pdf"),
+            "analysis_status": p.get("analysis_status", "external_draft_not_pipeline_analysis")} for pid, p in exploratory_catalog["papers"].items()]
         ids = {p["paper_id"] for p in source_papers}
         papers = [*source_papers, *(p for p in papers if p["paper_id"] not in ids)]
     metrics = {

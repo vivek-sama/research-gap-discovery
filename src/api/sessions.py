@@ -159,13 +159,16 @@ class ResearchSessions:
         return {**deepcopy(body), "specifications": {**s, "paper_ids": sorted(s["paper_ids"])}}
 
     def create(self, body):
+        from analysis.citation_synthesis import VERSION as CURRENT_SYNTHESIS
         fields = self._fields(body)
         record = {**fields, "session_id": "session-" + uuid4().hex, "result_reference": None, "compatible_key": None,
+            "synthesis_contract": getattr(self.service, "synthesis_contract", CURRENT_SYNTHESIS),
             "status": "draft", "message": "Saved research request. Analysis has not been performed.",
             "created_at": now(), "updated_at": now(), "revision": 1, "imported": False}
         return self._insert(record)
 
     def update(self, ident, body):
+        from analysis.citation_synthesis import VERSION as CURRENT_SYNTHESIS
         strict_keys(body, {"revision", "title", "prompt", "specifications", "notes"})
         if type(body["revision"]) is not int or body["revision"] < 1:
             raise APIError("Reload this session before saving.")
@@ -174,7 +177,7 @@ class ResearchSessions:
         # Earlier result references survive in append-only session history.
         changed = fields["prompt"] != current["prompt"] or fields["specifications"] != current["specifications"]
         return self._write({**current, **fields, **({"status": "draft", "result_reference": None, "compatible_key": None,
-            "execution_id": None,
+            "execution_id": None, "synthesis_contract": getattr(self.service, "synthesis_contract", CURRENT_SYNTHESIS),
             "message": "Specifications changed. Start Research will check saved-result compatibility."} if changed else {})}, body["revision"])
 
     def start(self, ident, body):
@@ -182,8 +185,11 @@ class ResearchSessions:
         if type(body["revision"]) is not int:
             raise APIError("Reload this session before starting.")
         current = self._get(ident)
-        if (current.get("result_reference") or {}).get("origin") == "session_recovery":
-            from research.session_recovery import load
+        if (current.get("result_reference") or {}).get("origin") in {"session_recovery", "partial_review"}:
+            if current["result_reference"]["origin"] == "partial_review":
+                from research.partial_review import load
+            else:
+                from research.session_recovery import load
             load(self, current)
             return self._write(current, body["revision"])
         try:
@@ -221,6 +227,19 @@ class ResearchSessions:
     def detail(self, ident):
         record = self._get(ident)
         result = None
+        if (record.get("result_reference") or {}).get("origin") == "partial_review":
+            from research.partial_review import load
+            packet = load(self, record)
+            response = self._generated_detail(record, packet)
+            model = packet["model_result"]
+            diagnosis = model["portion_diagnostics"]
+            response["provenance"].update(origin="partial_review_not_validated_synthesis", original_input_key=model["original_request_key"], label=model["label"])
+            response["partial_review"] = {"full_synthesis_validated": False, "diagnosis": diagnosis,
+                "needs_correction": [{"question": row["question"] if isinstance(row, dict) and isinstance(row.get("question"),str) else "Invalid question structure",
+                    "path": portion["path"], "status": "Needs citation correction"}
+                    for portion in diagnosis["portions"] if portion["path"].startswith("$.opportunities[") and portion["validation_status"] != "passes_local_checks_only"
+                    for row in [model["original_response"]["opportunities"][int(portion["path"].split("[")[1].split("]")[0])]]]}
+            return response
         if (record.get("result_reference") or {}).get("origin") == "session_recovery":
             from research.session_recovery import load
             packet = load(self, record)
@@ -276,7 +295,10 @@ class ResearchSessions:
         self.detail(ident)  # Revalidate current sources, immutable reference and specs.
         if not record["result_reference"]:
             raise APIError("This session has no compatible research results to export.", 409)
-        if record["result_reference"].get("origin") == "session_recovery":
+        if record["result_reference"].get("origin") == "partial_review":
+            from research.partial_review import load
+            run = load(self, record)["run"]
+        elif record["result_reference"].get("origin") == "session_recovery":
             from research.session_recovery import load
             run = load(self, record)["run"]
         elif record["result_reference"].get("origin") == "execution":
@@ -302,7 +324,7 @@ class ResearchSessions:
     def _generated_detail(self, record, packet):
         model = packet["model_result"]
         source = model["source_catalog"]
-        if packet["kind"] == "v4":
+        if packet["kind"] in {"v4", "v5"}:
             opportunities = model["synthesis"]["opportunities"]
         else:
             opportunities = []
@@ -318,7 +340,7 @@ class ResearchSessions:
                     "verification_searches": [], "supporting_paper_ids": c["source_paper_ids"], "supporting_evidence": c["supporting_evidence"], "legacy_candidate": c})
         questions = []
         for o in opportunities:
-            if packet["kind"] == "v4":
+            if packet["kind"] in {"v4", "v5"}:
                 statements = [o[k] for k in ("relationship", "established", "unanswered")] + o["potential_counterevidence"]
                 cids = list(dict.fromkeys(c for s in statements for c in s["claim_ids"]))
                 eids = list(dict.fromkeys(e for s in statements for e in s["evidence_ids"]))
@@ -335,6 +357,6 @@ class ResearchSessions:
             provenance={"label": "SIMULATED offline provider output for software testing; not academic findings." if model["synthetic"] or model["execution_mode"] == "mocked" else model["label"],
                 "origin": "fresh_session_synthesis", "derived_id": model["input_key"], "original_input_key": model["input_key"],
                 "researcher_approved": False, "literature_verification": "not_performed", "correction_count": 0,
-                "source_label": "External ChatGPT-assisted paper drafts; new cross-paper inference remains provisional." if packet["kind"] == "v4" else "Existing usable paper analyses; new cross-paper inference remains provisional.",
+                "source_label": "Saved source interpretations (external drafts where labeled); citation checks do not establish academic support." if packet["kind"] == "v5" else "External ChatGPT-assisted paper drafts; new cross-paper inference remains provisional." if packet["kind"] == "v4" else "Existing usable paper analyses; new cross-paper inference remains provisional.",
                 "simulated": model["synthetic"] or model["execution_mode"] == "mocked"})
         return response

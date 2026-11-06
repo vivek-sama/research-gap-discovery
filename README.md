@@ -14,6 +14,13 @@ for the saved-paper workflow, offline demonstration and future pilot requirement
 See the [minimal research UI guide](docs/minimal-research-ui.md) for setup,
 question details, evidence, exports and advanced tools.
 
+New and explicitly edited research requests use [V5 citation checks](docs/citation-reliability.md)
+for declared paper boundaries and source-role consistency. Passing portions of a
+failed V5 response can be retained as a separate, unreviewed partial artifact.
+Historical V4 results and the corrected Test 1 stay unchanged. The
+[independent-paper pilot assessment](docs/independent-pilot-readiness.md) identifies
+remaining access, integration and authorization requirements; no new live run is authorized.
+
 ## Recover the saved V4 research draft offline
 
 The V4 request completed but failed citation validation. Both allowances are now

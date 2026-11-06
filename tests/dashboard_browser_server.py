@@ -27,7 +27,18 @@ class FixtureHandler(Handler):
             from execution_fixtures import authorize_mock
             body = self._body()
             record = service.sessions._get(body["session_id"])
-            calls, ledger, value = authorize_mock(service, record)
+            from analysis import citation_synthesis as v5
+            if record.get("synthesis_contract") == v5.VERSION:
+                from citation_fixtures import response
+                from research.session_execution import prepare_sources
+                prepared = prepare_sources(service, record)
+                value = response(prepared["catalog"])
+                if body.get("invalid_scope") is True:
+                    m = v5.aliases(prepared["catalog"])
+                    value["opportunities"][1]["established"]["claim_ids"] = [next(a for a,c in m["claims"].items() if prepared["catalog"]["claims"][c]["paper_id"]==m["papers"]["P3"] and prepared["catalog"]["claims"][c]["role"]=="main_findings")]
+                calls, ledger, value = authorize_mock(service, record, value=value)
+            else:
+                calls, ledger, value = authorize_mock(service, record)
             if body.get("invalid") is True:
                 value["opportunities"][0]["established"]["claim_ids"] = ["C999"]
             self._json(200, {"synthetic_only": True})
@@ -40,6 +51,9 @@ class FixtureHandler(Handler):
             assert self.server.service.source["label"] == "Synthetic browser fixture"
             body = self._body()
             self.server.service = fixture_service(self.server.fixture_root / str(uuid4()), external=body.get("external") is True, minimal=body.get("minimal") is True, recovery=body.get("recovery") is True)
+            if body.get("citation_v5") is True:
+                from analysis.citation_synthesis import VERSION
+                self.server.service.synthesis_contract = VERSION
             self._json(200, {"reset": True})
             return
         if self.path == "/__fixture_restart" and self.command == "POST":

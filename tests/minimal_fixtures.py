@@ -55,4 +55,6 @@ def minimal_fixture(root):
     ledger.write_text('{"gemini_attempts":18}')
     allowance = root / "data/v4-evaluation-1/allowance.json"; allowance.parent.mkdir(exist_ok=True)
     allowance.write_text('{"gemini_attempts":1}')
-    return ResearchService(store.data_dir, root / "reports", synthetic=True, label="Synthetic browser fixture", project_root=root)
+    service = ResearchService(store.data_dir, root / "reports", synthetic=True, label="Synthetic browser fixture", project_root=root)
+    service.synthesis_contract = v4.VERSION  # Historical V4 integration fixtures stay V4.
+    return service

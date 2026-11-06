@@ -92,6 +92,12 @@ def export_workbook(run, path):
     if run.get("execution_provenance"):
         sheets["Run metadata"].extend([["Execution notice", run["execution_notice"]], ["Execution provenance", run["execution_provenance"]],
             ["Contains simulated results", run.get("contains_simulated_results", False)]])
+    if run.get("partial_review"):
+        sheets["Partial citation review"] = [["Status","Partial review only; original synthesis failed; academic interpretation not reviewed"],
+            ["Full synthesis validated",False],["Diagnostics",run["partial_review"]]]
+        sheets["Original unvalidated response"] = [["Field","Original quarantined content — not validated findings"]]
+        original = run["exploratory_result"]["original_response"]
+        sheets["Original unvalidated response"].extend([[k,v] for k,v in (original.items() if isinstance(original,dict) else [("$",original)])])
     if run.get("correction_review"):
         audit = run["correction_review"]
         sheets["Correction history"] = [["Source field", "Original", "Replacement", "Rationale"]]

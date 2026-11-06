@@ -13,6 +13,7 @@ import re
 import sqlite3
 
 from analysis import exploratory_crosspaper as v4, synthesis as general
+from analysis import citation_synthesis as v5
 from analysis.exploratory import ValidationIssue, build_catalog, check_schema
 from analysis.external import external_source, read_document
 from analysis.status import latest_analysis, usable_analysis
@@ -61,18 +62,19 @@ class ScopedContract:
     def __init__(self, kind, catalog, context, *, instruction=None, payload=None):
         self.kind, self.context, self.payload = kind, context, payload
         self.cache_context_sha256, self.cache_catalog_sha256 = signature(context), signature(catalog)
-        self.VERSION = v4.VERSION if kind == "v4" else general.SYNTHESIS_VERSION
-        self.SCHEMA = v4.SCHEMA if kind == "v4" else general.SCHEMA
-        self.INSTRUCTION = v4.INSTRUCTION if kind == "v4" else instruction
+        selected = v5 if kind == "v5" else v4 if kind == "v4" else None
+        self.VERSION = selected.VERSION if selected else general.SYNTHESIS_VERSION
+        self.SCHEMA = selected.SCHEMA if selected else general.SCHEMA
+        self.INSTRUCTION = selected.INSTRUCTION if selected else instruction
         self.on_validate = None
     def request_catalog(self, catalog):
-        return v4.request_catalog(catalog) if self.kind == "v4" else self.payload
+        return v5.request_catalog(catalog) if self.kind == "v5" else v4.request_catalog(catalog) if self.kind == "v4" else self.payload
     def validate_synthesis(self, value, catalog):
         if self.on_validate:
             callback, self.on_validate = self.on_validate, None
             callback()
-        if self.kind == "v4":
-            result = v4.validate_synthesis(value, catalog)
+        if self.kind in {"v4", "v5"}:
+            result = (v5 if self.kind == "v5" else v4).validate_synthesis(value, catalog)
             values = result["opportunities"]
         else:
             check_schema(value, self.SCHEMA)
@@ -94,6 +96,8 @@ class ScopedContract:
             raise ValidationIssue("response_bounds", "$", "Response exceeds the requested question count.")
         return result
     def diagnose(self, value, catalog):
+        if self.kind == "v5":
+            return v5.diagnose(value, catalog)
         if self.kind == "v4":
             return v4.diagnose(value, catalog)
         try:
@@ -106,6 +110,8 @@ class ScopedContract:
 
 def prepare_sources(service, session):
     from api.service import APIError
+    if session.get("synthesis_contract") not in {None,v4.VERSION,v5.VERSION,general.SYNTHESIS_VERSION}:
+        raise ProcessingError("Unsupported saved synthesis contract; no contract fallback is allowed.")
     context = {"execution_contract": VERSION, "prompt": session["prompt"].strip(),
         "specifications": deepcopy(session["specifications"])}
     specs = context["specifications"]
@@ -154,9 +160,15 @@ def prepare_sources(service, session):
     if missing:
         return {"context": context, "inventory": inventory, "blockers": sorted(set(missing))}
     kind, catalog, instruction, payload = None, None, None, None
-    if len(inventory) == 4 and all(p.get("external_draft") for p in inventory):
+    use_v5 = session.get("synthesis_contract") == v5.VERSION
+    if use_v5:
+        context["synthesis_contract"] = v5.VERSION
+    if use_v5 and len(analyses) == len(inventory) and len(analyses) >= 2:
+        catalog = v5.from_analyses(general.source_catalog(analyses, service.store), analyses, service.store, synthetic=service.synthetic)
+        kind = "v5"
+    elif len(inventory) == 4 and all(p.get("external_draft") for p in inventory):
         catalog = build_catalog(service.store, {"papers": [metadata[p] for p in specs["paper_ids"]]})
-        kind = "v4"
+        kind = "v5" if use_v5 else "v4"
     elif len(analyses) == len(inventory) and len(analyses) >= 2:
         catalog = general.source_catalog(analyses, service.store)
         captured = {}
@@ -339,6 +351,12 @@ class SessionExecution:
             self._save(job, state="validation_failed" if isinstance(exc, ValidationIssue) else "failed", validation="failed" if isinstance(exc, ValidationIssue) else job["validation"],
                 error_category=category, quarantine_id=transport.diagnostics.get("quarantine_id") if transport else None,
                 diagnostics=deepcopy(transport.diagnostics) if transport else None, completed_at=now())
+            if plan["kind"] == "v5" and job.get("quarantine_id"):
+                from research.partial_review import preserve
+                try:
+                    preserve(self, job, record, plan)
+                except (ProcessingError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    self._save(job, partial_review_error="Private partial review could not be materialized; original quarantine remains available.")
         return self.public(ident, record["session_id"])
 
     def result(self, record):
@@ -381,12 +399,13 @@ class SessionExecution:
     def _finish(self, job, record, plan, model_result, directory, work, *, attach=True):
         ident = job["execution_id"]
         simulated = model_result["synthetic"] or model_result["execution_mode"] == "mocked"
-        if plan["kind"] == "v4":
-            model_result.update(source_aliases=v4.aliases(plan["catalog"]), citation_attachment=v4.CITATION_ORIGIN,
-                paper_comparison_assembly=v4.PAPER_ORIGIN)
-            run = build_run(record["specifications"]["topic"], work, [], exploratory_catalog=plan["catalog"], exploratory_result=model_result,
-                external_reviews=[external_source(self.service.store, pid) for pid in plan["catalog"]["papers"]], synthetic=self.service.synthetic,
-                verification_approved=False, max_verify=0, execution_provenance={"source_material": "synthetic_fixture" if self.service.synthetic else "external_ChatGPT_drafts",
+        if plan["kind"] in {"v4", "v5"}:
+            selected = v5 if plan["kind"] == "v5" else v4
+            model_result.update(source_aliases=selected.aliases(plan["catalog"]), citation_attachment=selected.CITATION_ORIGIN,
+                paper_comparison_assembly=selected.PAPER_ORIGIN)
+            run = build_run(record["specifications"]["topic"], work, plan["analyses"] if plan["kind"] == "v5" else [], exploratory_catalog=plan["catalog"], exploratory_result=model_result,
+                external_reviews=[r for pid in plan["catalog"]["papers"] if (r := external_source(self.service.store, pid))], synthetic=self.service.synthetic,
+                verification_approved=False, max_verify=0, execution_provenance={"source_material": "synthetic_fixture" if self.service.synthetic else "saved_individual_paper_analyses" if plan["kind"] == "v5" and plan["analyses"] else "external_ChatGPT_drafts",
                     "synthesis": "mocked" if simulated else "cached" if model_result["cache_hit"] else "live_session_synthesis", "verification": "not_run"})
         else:
             class Replay:

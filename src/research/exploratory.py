@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 MAX_OUTPUT_TOKENS = 8192
 MAX_REQUEST_BYTES = 180_000
+from analysis import citation_synthesis as citation_contract
 
 
 def storage_directory(root, contract):
@@ -171,7 +172,7 @@ class ValidatedCache:
         except ProcessingError:
             raise failed(self.diagnostics, "invalid_cache_json", "$") from None
         parse_provider(response, self.catalog, self.api_key, contract=self.contract, diagnostics=self.diagnostics)
-        if self.contract in (compact_contract, claims_contract, crosspaper_contract):
+        if self.contract in (compact_contract, claims_contract, crosspaper_contract, citation_contract):
             expected = self.contract.request_catalog(self.catalog)["source_catalog_sha256"]
             if (response.get("requestVersion") != self.contract.VERSION or response.get("requestKey") != key
                     or response.get("sourceCatalogSha256") != expected):
@@ -191,7 +192,7 @@ class ValidatedCache:
         model = model if isinstance(model, str) and re.fullmatch(r"gemini-[\w.\-]{1,100}", model, re.ASCII) else None
         canonical = {"modelVersion": model, "candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps(value, ensure_ascii=False)}]}}]}
-        if self.contract in (compact_contract, claims_contract, crosspaper_contract):
+        if self.contract in (compact_contract, claims_contract, crosspaper_contract, citation_contract):
             canonical.update(requestVersion=self.contract.VERSION, requestKey=key,
                 sourceCatalogSha256=self.contract.request_catalog(self.catalog)["source_catalog_sha256"])
         if getattr(self.contract, "cache_context_sha256", None) is not None:
@@ -228,7 +229,7 @@ class ExploratoryTransport(Transport):
         self.diagnostics = empty_diagnostics()
         self.authentication_error, self.owns_receipt = False, False
         self.quarantine = None
-        if contract is crosspaper_contract:
+        if contract in (crosspaper_contract, citation_contract):
             from research.synthesis_quarantine import QuarantineStore
             self.quarantine = QuarantineStore(self.receipt.parent / "quarantine", catalog, contract, self.input_key, api_key)
         def offline_only(*args, **kwargs):
@@ -307,6 +308,9 @@ def synthesize(catalog, transport, *, execution_mode):
         result["citation_attachment"] = claims_contract.CITATION_ORIGIN
     if transport.contract is crosspaper_contract:
         result["paper_comparison_assembly"] = crosspaper_contract.PAPER_ORIGIN
+    if transport.contract.VERSION == citation_contract.VERSION:
+        result.update(source_aliases=citation_contract.aliases(catalog),citation_attachment=citation_contract.CITATION_ORIGIN,
+            paper_comparison_assembly=citation_contract.PAPER_ORIGIN,semantic_review=citation_contract.SEMANTIC_STATUS)
     return result
 
 

@@ -204,6 +204,9 @@ def report_document(run, *, topic=None):
         document["external_verification_leads"] = run.get("external_verification_leads", [])
         document["correction_opportunities"] = (run.get("exploratory_result") or {}).get("synthesis", {}).get("opportunities", [])
         document["limitations"].extend(run["exploratory_result"]["synthesis"]["limitations"])
+    if run.get("partial_review"):
+        document["partial_review"] = run["partial_review"]
+        document["limitations"].append("Partial review artifact only: the original synthesis failed; displayed questions passed local citation checks, not academic interpretation review.")
     document["history_group"] = stable_id(kind, sorted(papers))
     document["content_signature"] = stable_id(document["counts"], coverage, entries, opportunities)
     return document
@@ -223,14 +226,14 @@ def _opportunity_details(opportunity):
     output = ''
     for field, label in (("established", "What the source papers appear to establish"), ("unanswered", "What remains unanswered")):
         if context.get(field):
-            output += f'<h4>{label}</h4><p>{h(context[field]["text"])}</p>'
+            output += f'<h4>{label}</h4>' + (f'<p>Basis: {h(context[field]["basis"])}; academic interpretation not reviewed.</p>' if context[field].get("basis") else '') + f'<p>{h(context[field]["text"])}</p>'
     output += f'<h4>Proposed methodology</h4><p>{h(opportunity.get("methodology", "Not specified"))}</p>'
     for field, label in (("data_requirements", "Required data (access unverified)"), ("feasibility_reason", "Feasibility considerations"),
                          ("counterevidence_limitations", "Limits of the source-corpus counterevidence")):
         if context.get(field):
             output += f'<h4>{label}</h4><p>{h(context[field])}</p>'
     for counter in context.get("potential_counterevidence", []):
-        output += f'<h4>Potential counterevidence from source papers</h4><p>{h(counter["text"])}</p>' + _passages(_evidence(counter.get("supporting_evidence", [])))
+        output += f'<h4>Potential counterevidence from source papers</h4>' + (f'<p>Basis: {h(counter["basis"])}; a hypothesis is not an observed finding.</p>' if counter.get("basis") else '') + f'<p>{h(counter["text"])}</p>' + _passages(_evidence(counter.get("supporting_evidence", [])))
     output += '<h4>Independent literature verification</h4><p>' + h(opportunity.get("verification_reason", "Not executed")) + '</p>'
     if opportunity.get("verification_execution") == "mocked":
         output += '<p class="badge provisional">SIMULATED search results and model assessments; not real verification.</p>'
@@ -279,6 +282,8 @@ def standalone_html(document):
     """Self-contained, escaped and printable. No localhost assets or scripts."""
     d = document
     recovery = _recovery_sections(d)
+    if d.get("partial_review"):
+        recovery += '<section><h2>Partial citation review — not validated synthesis</h2><p>The original response remains quarantined. Only independently checked portions are displayed as provisional questions; academic interpretation remains unreviewed.</p><details><summary>Partial citation diagnostics</summary><pre>' + h(json.dumps(d["partial_review"],ensure_ascii=False,indent=2)) + '</pre></details></section>'
     count = d["counts"]
     metrics = [(count["papers"], "Source papers"), (count["completed_ai_papers"], "Completed AI analyses"),
                (count["original_question_formulations"], "Source question formulations"), (count["approved_questions"], "Approved questions")]

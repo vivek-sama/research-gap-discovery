@@ -194,6 +194,7 @@ class SessionExecutionTests(unittest.TestCase):
         root=self.root/'general';store=ProcessingStore(root/'data/discovery.sqlite3',root/'data')
         papers,analyses=prepare_demo(store)
         service=ResearchService(store.data_dir,root/'reports',synthetic=True,project_root=root)
+        service.synthesis_contract='cross-paper-v1'  # Preserve the historical general-contract test.
         sessions=service.sessions;body=deepcopy(self.body)
         body['specifications']=sessions.index()['defaults'];body['specifications']['paper_ids']=[a['paper_id'] for a in analyses[:3]]
         r=sessions.create(body);sessions.start(r['session_id'],{'revision':1});r=sessions._get(r['session_id'])

@@ -6,6 +6,7 @@ from pathlib import Path
 from analysis import exploratory as legacy_contract, exploratory_compact as compact_contract
 from analysis import exploratory_claims as claims_contract
 from analysis import exploratory_crosspaper as crosspaper_contract
+from analysis import citation_synthesis as citation_contract
 from analysis.exploratory import LABEL, STATUS
 from processing.records import ProcessingError
 from reporting.excel import write_workbook
@@ -13,10 +14,14 @@ from reporting.html import h, link
 
 
 def validate_result(result):
+    if result.get("version") == citation_contract.VERSION and result.get("execution_mode") == "partial_review":
+        from research.partial_review import validate_partial
+        validate_partial(result)
+        return citation_contract
     if "correction_record" in result:
         from research.synthesis_recovery import validate_result as validate_correction
         return validate_correction(result)
-    contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract, crosspaper_contract)}
+    contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract, crosspaper_contract, citation_contract)}
     contract = contracts.get(result.get("version"))
     if contract is None:
         raise ProcessingError("Unsupported exploratory report version; no contract fallback is allowed.")
@@ -32,11 +37,16 @@ def validate_result(result):
         raise ProcessingError("V3 reports require deterministic source citation provenance.")
     if contract is crosspaper_contract and result.get("paper_comparison_assembly") != crosspaper_contract.PAPER_ORIGIN:
         raise ProcessingError("V4 reports require deterministic original-paper assembly provenance.")
+    if contract is citation_contract and (result.get("source_aliases") != contract.aliases(result["source_catalog"])
+            or result.get("citation_attachment") != contract.CITATION_ORIGIN or result.get("paper_comparison_assembly") != contract.PAPER_ORIGIN):
+        raise ProcessingError("V5 source identity and deterministic attachment provenance changed.")
     return contract
 
 
 def html_report(result):
     contract = validate_result(result)
+    if contract is citation_contract:
+        raise ProcessingError("V5 uses the consolidated workflow report, including partial-review status and diagnostics.")
     if "correction_record" in result:
         raise ProcessingError("Corrected drafts use consolidated recovery reports, not Gemini-generated exports.")
     catalog, output = result["source_catalog"], result["synthesis"]
@@ -110,6 +120,8 @@ def html_report(result):
 
 def export_result(result, directory, *, excel=False):
     contract = validate_result(result)
+    if contract is citation_contract:
+        raise ProcessingError("V5 uses the consolidated workflow export, including partial-review status and diagnostics.")
     if "correction_record" in result:
         raise ProcessingError("Corrected drafts use consolidated recovery reports, not Gemini-generated exports.")
     directory = Path(directory)
