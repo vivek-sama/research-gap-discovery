@@ -207,6 +207,14 @@ def report_document(run, *, topic=None):
     if run.get("partial_review"):
         document["partial_review"] = run["partial_review"]
         document["limitations"].append("Partial review artifact only: the original synthesis failed; displayed questions passed local citation checks, not academic interpretation review.")
+    if run.get("pilot"):
+        discovery=run.get("discovery",{})
+        document["pilot_methodology"]={"pilot_id":run["pilot"]["pilot_id"],"queries":discovery.get("queries",[]),
+            "query_generation":discovery.get("query_generation",{}),"year_range":discovery.get("year_range"),
+            "discovery_status":discovery.get("status"),"discovery_bounds":discovery.get("bounds"),
+            "discovery_counts":discovery.get("counts"),"selected_paper_ids":run["pilot"]["selected"],
+            "selection_reason":run["pilot"]["selection_reason"],"request_profile":run["pilot"]["request_profile"],
+            "citation_status":run["synthesis"]["status"],"review":"Academic interpretation and literature verification pending"}
     document["history_group"] = stable_id(kind, sorted(papers))
     document["content_signature"] = stable_id(document["counts"], coverage, entries, opportunities)
     return document
@@ -284,6 +292,8 @@ def standalone_html(document):
     recovery = _recovery_sections(d)
     if d.get("partial_review"):
         recovery += '<section><h2>Partial citation review — not validated synthesis</h2><p>The original response remains quarantined. Only independently checked portions are displayed as provisional questions; academic interpretation remains unreviewed.</p><details><summary>Partial citation diagnostics</summary><pre>' + h(json.dumps(d["partial_review"],ensure_ascii=False,indent=2)) + '</pre></details></section>'
+    if d.get("pilot_methodology"):
+        recovery += '<section><h2>Independent discovery and selection methodology</h2><p>Metadata is not full-text evidence. Only explicitly selected, acquired and analyzed papers support the cross-paper interpretations.</p><dl>' + ''.join('<dt>'+h(row["label"])+'</dt><dd>'+h(row["value"])+'</dd>' for row in _fields(d["pilot_methodology"])) + '</dl></section>'
     count = d["counts"]
     metrics = [(count["papers"], "Source papers"), (count["completed_ai_papers"], "Completed AI analyses"),
                (count["original_question_formulations"], "Source question formulations"), (count["approved_questions"], "Approved questions")]

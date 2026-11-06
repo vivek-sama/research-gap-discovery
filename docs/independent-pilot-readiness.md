@@ -1,5 +1,12 @@
 # Independent-paper pilot: read-only readiness assessment
 
+This assessment records the state **before** the independent-pilot backend
+milestone. Its execution-boundary and model-profile integration work is now
+implemented and tested offline; current commands, precise previews and remaining
+source-access/authorization prerequisites are in the
+[backend workflow guide](independent-pilot-backend.md). No live experiment or
+allowance was created by either milestone. The historical assessment follows.
+
 This is a preparation assessment, **not authorization or completed discovery**.
 No searches, downloads, token probes, model requests or new allowances were made.
 The next experiment should start with the broad topic of AI-assisted VC investment

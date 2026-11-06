@@ -98,6 +98,12 @@ def export_workbook(run, path):
         sheets["Original unvalidated response"] = [["Field","Original quarantined content — not validated findings"]]
         original = run["exploratory_result"]["original_response"]
         sheets["Original unvalidated response"].extend([[k,v] for k,v in (original.items() if isinstance(original,dict) else [("$",original)])])
+    if run.get("pilot"):
+        sheets["Independent pilot"]=[["Field","Recorded methodology"],
+            ["Pilot ID",run["pilot"]["pilot_id"]],["Selected papers",run["pilot"]["selected"]],
+            ["Selection reason",run["pilot"]["selection_reason"]],["Discovery plan",run.get("discovery",{})],
+            ["Request profile",run["pilot"]["request_profile"]],["Citation checks",run["synthesis"]["status"]],
+            ["Academic interpretation and literature verification","Pending"]]
     if run.get("correction_review"):
         audit = run["correction_review"]
         sheets["Correction history"] = [["Source field", "Original", "Replacement", "Rationale"]]

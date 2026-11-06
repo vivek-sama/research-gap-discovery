@@ -19,15 +19,26 @@ MAX_SEGMENTS = 24
 SEGMENT_CHARS = 12000
 
 
+def checkpoint_version_parts(version):
+    profile = "flash-lite-minimal-v1" if version.endswith(":flash-lite-minimal-v1") else None
+    original = version.removesuffix(":"+profile) if profile else version
+    parts = original.split(":",2)
+    if len(parts)!=3:
+        raise ProcessingError("Invalid saved checkpoint version.")
+    return (*parts,profile)
+
+
 class AnalysisFailure(ProcessingError):
     def __init__(self, message, code):
         super().__init__(message)
         self.code = code
 
 
-def analysis_keys(paper, extraction, chunks, segment_chars, model):
+def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profile=None):
     """Keep historical input keys identical for resumption and read-only diagnostics."""
     version = ":".join([PROMPT_VERSION, model, extraction["extraction_version"]])
+    if request_profile:
+        version += ":" + request_profile  # New configurations never reuse historical checkpoints.
     source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
     key = stable_id(extraction["content_hash"], source_text, paper.title, extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
     return version, version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version, key
@@ -128,13 +139,23 @@ empirical validation for a conceptual framework or treat aspirations as results.
 
 
 class PaperAnalyzer:
-    def __init__(self, store, transport, api_key, model, *, segment_chars=SEGMENT_CHARS):
+    def __init__(self, store, transport, api_key, model, *, segment_chars=SEGMENT_CHARS, request_profile=None):
         self.store, self.transport = store, transport
         self.api_key, self.model = api_key, model
         if not 1000 <= segment_chars <= 96000:
             raise ProcessingError("Analysis segments must be between 1,000 and 96,000 characters.")
         self.segment_chars = segment_chars
+        if request_profile not in {None, "flash-lite-minimal-v1"} or (request_profile and model != "gemini-3.5-flash-lite"):
+            raise ProcessingError("Unsupported individual-paper model/request profile; no fallback is allowed.")
+        self.request_profile = request_profile
         self.last_model_provenance = None
+
+    def body(self, payload, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192):
+        value = request_body(payload, schema, instruction, max_tokens)
+        if self.request_profile:
+            from research.model_test import FLASH_LITE_PROFILE, wire_body
+            value = wire_body(value, FLASH_LITE_PROFILE)
+        return value
 
     def _parse_json(self, response, validate=None):
         try:
@@ -165,7 +186,7 @@ class PaperAnalyzer:
     def _request_json(self, payload, *, schema=ANALYSIS_SCHEMA, instruction=INSTRUCTIONS, max_tokens=8192, validate=validate_response):
         response = self.transport.request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self.api_key}, body=request_body(payload, schema, instruction, max_tokens),
+            headers={"x-goog-api-key": self.api_key}, body=self.body(payload, schema, instruction, max_tokens),
             validator=lambda value: self._parse_json(value, validate))
         value = self._parse_json(response, validate)  # Also validate transports supplied by callers/tests.
         self.last_model_provenance = model_provenance(self.model, response)
@@ -184,7 +205,7 @@ class PaperAnalyzer:
         if cached := self.store.get("analysis_consolidation", ident, version, cache_key):
             return cached_consolidation(cached, catalog), {**cached["audit"], "cache_hit": True}
         instruction = CONSOLIDATION_INSTRUCTION + "\nConsolidation version: " + CONSOLIDATION_VERSION
-        body = request_body(payload, SELECTION_SCHEMA, instruction, CONSOLIDATION_OUTPUT_TOKENS)
+        body = self.body(payload, SELECTION_SCHEMA, instruction, CONSOLIDATION_OUTPUT_TOKENS)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         cached_raw = self.store.cached(request_cache_key(url, body=body))
         if cached_raw is not None:
@@ -214,6 +235,8 @@ class PaperAnalyzer:
                 "errors": [], "warnings": [], "cache_hit": False,
                 "full_text_available": False, "analysis_scope": "none",
                 "extraction_status": extraction.get("status"), "literature_verification_status": "not_performed"}
+        if self.request_profile:
+            base["request_profile"] = self.request_profile
         stage = "source_validation"
         def require_approval():
             if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
@@ -233,7 +256,7 @@ class PaperAnalyzer:
                 path = self.store.local_path(extraction["pdf_path"])
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
-            version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model)
+            version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile)
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
                 return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1), "cache_hit": True}

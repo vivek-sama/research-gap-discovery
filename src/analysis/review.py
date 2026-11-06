@@ -11,7 +11,7 @@ from uuid import uuid4
 from .consolidation import ROLES, make_catalog, restore_claim
 from .evidence import FIELD_CLAIM, compact, validate_claim, validate_gap
 from .model_provenance import response_model
-from .paper import MAX_SEGMENTS, segments
+from .paper import MAX_SEGMENTS, segments, checkpoint_version_parts
 from .schema import validate_response
 from .status import REVIEWED_STATUS, EXTERNAL_REVIEWED_STATUS
 from processing.records import ProcessingError, digest, now, stable_id
@@ -85,10 +85,10 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
     for version in versions:
         if source_version and source_version != version:
             continue
-        parts = version.split(":", 2)
-        if len(parts) != 3:
+        try:
+            prompt, requested, extraction_version, request_profile = checkpoint_version_parts(version)
+        except ProcessingError:
             continue
-        prompt, requested, extraction_version = parts
         extraction = store.get("extraction", ident, version=extraction_version, content_hash=acquired["content_hash"])
         if not extraction:
             continue

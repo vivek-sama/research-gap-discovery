@@ -35,6 +35,8 @@ def preserve(execution, job, record, plan):
         raise ProcessingError("Partial review source and request identities differ.")
     value = original["structured_response"]
     synthesis, diagnosis = v5.partial_synthesis(value, plan["catalog"])
+    if len(synthesis["opportunities"]) > plan["context"]["specifications"]["question_count"]:
+        raise ProcessingError("Passing partial questions exceed the authorized session bound; the original remains quarantined without truncation.")
     ident = "partial-v5-" + signature([job["request_key"],value,plan["catalog"]])
     result = {"schema_version":1,"version":v5.VERSION,"status":"partial_review_only","label":LABEL,
         "created_at":now(),"execution_mode":"partial_review","input_key":ident,"original_request_key":job["request_key"],
@@ -95,4 +97,6 @@ def load(sessions, record):
             or packet["run"]["exploratory_result"] != result):
         raise ProcessingError("Original quarantine and partial review lineage differ.")
     validate_partial(result)
+    if len(result["synthesis"]["opportunities"]) > plan["context"]["specifications"]["question_count"]:
+        raise ProcessingError("Partial review exceeds the current session's question bound.")
     return packet

@@ -21,6 +21,13 @@ Historical V4 results and the corrected Test 1 stay unchanged. The
 [independent-paper pilot assessment](docs/independent-pilot-readiness.md) identifies
 remaining access, integration and authorization requirements; no new live run is authorized.
 
+The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
+discovery, explicit paper selection, permitted PDF processing, new bounded paper
+analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use
+`python -m research.pilot_cli prepare --topic "..." --query "..."`, then `advance`
+to continue through explicit review/authorization gates. `python -m research.pilot_cli
+demo` runs an isolated synthetic offline demonstration. No live allowances are created.
+
 ## Recover the saved V4 research draft offline
 
 The V4 request completed but failed citation validation. Both allowances are now
