@@ -23,7 +23,9 @@ LEGACY_CONTRACT = "individual-paper-v2"
 BOUNDED_CONTRACT = "individual-paper-v3"
 RECOVERY_CONTRACT = "individual-paper-v4"
 QUOTATION_CONTRACT = "individual-paper-v5"
-STRICT_CONTRACTS = (BOUNDED_CONTRACT, RECOVERY_CONTRACT, QUOTATION_CONTRACT)
+SPAN_CONTRACT = "individual-paper-v6"
+LONG_QUOTE_CONTRACTS = (QUOTATION_CONTRACT, SPAN_CONTRACT)
+STRICT_CONTRACTS = (BOUNDED_CONTRACT, RECOVERY_CONTRACT, *LONG_QUOTE_CONTRACTS)
 CONTRACTS = (LEGACY_CONTRACT, *STRICT_CONTRACTS)
 MAX_DIAGNOSTICS = 64
 
@@ -31,7 +33,7 @@ MAX_DIAGNOSTICS = 64
 def quote_limit(contract_version=LEGACY_CONTRACT):
     if contract_version not in CONTRACTS:
         raise ProcessingError("Unsupported paper-analysis contract.")
-    return 400 if contract_version == QUOTATION_CONTRACT else 300
+    return 400 if contract_version in LONG_QUOTE_CONTRACTS else 300
 
 
 def source_contract(record):

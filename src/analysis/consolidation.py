@@ -5,7 +5,7 @@ import json
 import re
 
 from .evidence import compact
-from .schema import ANALYSIS_SCHEMA, LEGACY_CONTRACT, QUOTATION_CONTRACT, source_contract, validate_response
+from .schema import ANALYSIS_SCHEMA, LEGACY_CONTRACT, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, source_contract, validate_response
 from processing.records import ProcessingError, stable_id
 
 
@@ -72,7 +72,7 @@ def make_catalog(responses, *, contract_version=LEGACY_CONTRACT):
                         passages[eid] = deepcopy(evidence)
                     if eid not in claim["evidence_ids"]:
                         claim["evidence_ids"].append(eid)
-    policy = {"source_analysis_contract": contract_version} if contract_version == QUOTATION_CONTRACT else {}
+    policy = {"source_analysis_contract": contract_version} if contract_version in LONG_QUOTE_CONTRACTS else {}
     return {"source_segments": len(responses), "claims": claims, "evidence": passages, **policy,
             "unestablished_segment_roles": {role: sorted(set(numbers)) for role, numbers in missing.items()}}
 
@@ -96,6 +96,8 @@ def materialize_selection(selection, catalog):
     # Compatibility for an older successful full-schema response: accept only
     # claims already present verbatim in this catalog, never newly generated ones.
     if set(selection) == set(ANALYSIS_SCHEMA["required"]):
+        if source_contract(catalog)==SPAN_CONTRACT:
+            raise ProcessingError('V6 consolidation must select original claim IDs, not regenerate quotation fields.')
         validate_response(selection, contract_version=source_contract(catalog))
         for role in ROLES:
             supplied = [selection[role]] if role == "research_objective" else selection[role]

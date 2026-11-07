@@ -4,7 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
-from analysis.schema import QUOTATION_CONTRACT, quote_limit, source_contract
+from analysis.schema import QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, quote_limit, source_contract
 from analysis.status import EXTERNAL_REVIEWED_STATUS, usable_analysis
 from processing.records import ProcessingError, now, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, refs, text
@@ -54,7 +54,7 @@ def source_catalog(analyses, store):
                 page, quote = passage.get("page_number"), passage.get("quote", "")
                 if (type(page) is int and page in pages and isinstance(quote, str) and quote.strip()
                         and compact(quote) in compact(pages[page]) and len(quote) <= quote_limit(source_contract(analysis))
-                        and (source_contract(analysis) != QUOTATION_CONTRACT or len(quote.split()) <= 50)):
+                        and (source_contract(analysis) not in LONG_QUOTE_CONTRACTS or len(quote.split()) <= 50)):
                     eid = "evidence-" + stable_id(ident, analysis["content_hash"], page, compact(quote))
                     evidence[eid] = {"evidence_id": eid, "paper_id": ident, "quote": quote, "page_number": page,
                                      "source_content_hash": analysis["content_hash"], "validation_status": "verified_quote"}

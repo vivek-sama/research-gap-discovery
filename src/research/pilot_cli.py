@@ -30,9 +30,9 @@ def main(argv=None):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
         if name in {"preview","analyze","recover","advance","synthesize","report"}:
             cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
-                help="Use individual-paper-v5 for 400-character quotes; v2/v3/v4 preserve historical contracts.")
+                help="Use individual-paper-v6 for source-span selection; v2/v3/v4/v5 preserve historical contracts.")
         if name in {"preview","analyze"}:
-            cmd.add_argument("--analysis-paper-id", help="Analyze one already selected paper using individual-paper-v5; selection remains unchanged.")
+            cmd.add_argument("--analysis-paper-id", help="Analyze one already selected paper using v5/v6; selection remains unchanged.")
         if name in {"preview","acquire","recover"}:cmd.add_argument("--source-plan")
         if name in {"preview","analyze"}:cmd.add_argument("--available-only",action="store_true")
         if name=="sources":

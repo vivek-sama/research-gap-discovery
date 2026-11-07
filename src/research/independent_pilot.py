@@ -12,8 +12,8 @@ from uuid import uuid4
 from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
-from analysis.paper import PaperAnalyzer, analysis_keys, segments, validate_checkpoint, validate_completion
-from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRACT, STRICT_CONTRACTS, CONTRACTS
+from analysis.paper import PaperAnalyzer, analysis_keys, segments, analysis_segments, analysis_payload, validate_checkpoint, validate_completion
+from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, STRICT_CONTRACTS, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
@@ -77,7 +77,7 @@ class Pilot:
         if analysis_contract not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
         self.analysis_contract=analysis_contract
         self.analysis_paper_id=analysis_paper_id
-        if analysis_paper_id is not None and (analysis_contract != QUOTATION_CONTRACT
+        if analysis_paper_id is not None and (analysis_contract not in LONG_QUOTE_CONTRACTS
                 or analysis_paper_id not in self.record()['selected']):
             raise ProcessingError("Single-paper analysis requires the new quotation contract and an already selected paper.")
         if mocked and not self.record()["synthetic"]:
@@ -166,11 +166,10 @@ class Pilot:
             except (ProcessingError,OSError):
                 if self.available_only:continue
                 raise
-            chunks=segments(e["pages"],size=r["segment_chars"])
+            chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
             version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE,contract_version=self.analysis_contract)
             analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract)
-            bodies=[analyzer.body({"paper_title":paper.title,"scope":e["analysis_scope"],
-                "segment":i+1,"segments":len(chunks),"source_fragments":chunk}) for i,chunk in enumerate(chunks)]
+            bodies=[analyzer.body(analysis_payload(paper,e,chunk,i,len(chunks),self.analysis_contract)) for i,chunk in enumerate(chunks)]
             sizes=[len(json.dumps(b).encode()) for b in bodies]
             if any(size>180_000 for size in sizes):raise ProcessingError("Analysis request exceeds its byte bound; select smaller explicit segments before authorizing, without truncating text.")
             result.append({"paper_id":paper_id(paper),"content_hash":e["content_hash"],"extraction_version":e["extraction_version"],
@@ -251,13 +250,13 @@ class Pilot:
             papers={paper_id(p):p for p in self._papers()}
             for item in inputs["papers"]:
                 paper=papers[item["paper_id"]]
-                e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"]);saved=[]
+                e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract);saved=[]
                 for i,chunk in enumerate(chunks):
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
                     if checkpoint:
                         validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"],contract_version=self.analysis_contract);saved.append(i+1)
                 completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract in STRICT_CONTRACTS)
+                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
@@ -431,7 +430,7 @@ class Pilot:
         for item in preview["inputs"]["papers"]:
             p=papers[item["paper_id"]]
             a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract in STRICT_CONTRACTS),"cache_hit":True})
+            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract),"cache_hit":True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
         capture=None
@@ -442,7 +441,7 @@ class Pilot:
         self._stage("analysis","running",scope=scope)
         for item in preview["inputs"]["papers"]:
             paper=papers[item["paper_id"]]
-            e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"])
+            e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
             def policy(url,params,body,p=paper,i=item,ex=e,ch=chunks):
                 if url!=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent" or params:raise ProcessingError("Analysis model/URL differs from approval.")
                 if signature(body) in i["segment_request_sha256"]:return

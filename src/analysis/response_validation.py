@@ -2,10 +2,10 @@
 import hashlib
 import json
 from .evidence import compact
-from .schema import LEGACY_CONTRACT,QUOTATION_CONTRACT,ValidationFailure,issue,validate_response
+from .schema import LEGACY_CONTRACT,QUOTATION_CONTRACT,LONG_QUOTE_CONTRACTS,ValidationFailure,issue,validate_response
 
 KNOWN_FIELDS={"research_objective","main_findings","limitations","future_research","gaps",
-    "text","evidence","quote","page_number","question","kind","reason_unanswered"}
+    "text","evidence","evidence_span_ids","quote","page_number","question","kind","reason_unanswered"}
 
 
 def parse_json(raw):
@@ -46,7 +46,7 @@ def validate_source_quotes(value,pages,*,contract_version=LEGACY_CONTRACT):
                     errors.append(issue(at+".page_number","invalid_page",{"physical_pages":sorted(source)},e["page_number"]))
                 elif compact(e["quote"]) not in compact(source[e["page_number"]]):
                     metadata={}
-                    if contract_version==QUOTATION_CONTRACT:
+                    if contract_version in LONG_QUOTE_CONTRACTS:
                         # Future metadata only: do not retain rejected quotations,
                         # infer a replacement page, or change citation acceptance.
                         def sha(text):return hashlib.sha256(text.encode('utf-8',errors='surrogatepass')).hexdigest()

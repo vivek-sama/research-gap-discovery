@@ -5,7 +5,9 @@ investigation. Capture is **disabled by default**, has no environment-variable
 switch, and is enabled only for an explicit analysis invocation. It does not
 authorize a model request, change the prompt, spend an allowance by itself,
 retry a failure, or relax any evidence/approval rule. Existing v2/v3/v4/v5 request
-identities and historic records are unchanged. Source-span selection is not added.
+identities and historic records are unchanged. The separately opt-in
+[v6 source-span contract](source-span-evidence.md) also supports capture of rejected
+ID selections; capture itself does not select or repair evidence.
 
 ## Location and privacy
 

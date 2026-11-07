@@ -117,7 +117,7 @@ def safe_diagnostics(exc):
     if isinstance(exc,(ValueError,UnicodeError)):
         return [{'path':'$','category':'invalid_json'}]
     allowed_names={'research_objective','main_findings','limitations','future_research','gaps',
-                   'text','evidence','quote','page_number','question','kind','reason_unanswered',
+                   'text','evidence','evidence_span_ids','quote','page_number','question','kind','reason_unanswered',
                    'candidates','content','finishReason'}
     for item in getattr(exc,'diagnostics',[])[:64]:
         if not isinstance(item,dict):continue

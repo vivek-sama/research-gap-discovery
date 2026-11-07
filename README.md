@@ -37,6 +37,12 @@ preserve exact failed paper-response bytes in bounded, user-private LocalAppData
 storage outside OneDrive. Capture is disabled by default and requires the explicit
 per-execution `--capture-rejected-response` flag; it never authorizes a live call.
 
+[Page-local source-span evidence](docs/source-span-evidence.md) adds the opt-in
+`individual-paper-v6` contract: Gemini selects supplied passage IDs and Python
+retrieves exact quotations and physical pages. Source authenticity and substantive
+researcher review remain separate. Historical contracts and allowances are preserved;
+the documented preview and regression tests are offline.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use

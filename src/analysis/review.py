@@ -11,10 +11,10 @@ from uuid import uuid4
 from .consolidation import ROLES, make_catalog, restore_claim
 from .evidence import FIELD_CLAIM, compact, validate_claim, validate_gap
 from .model_provenance import response_model
-from .paper import MAX_SEGMENTS, segments, checkpoint_version_parts
-from .schema import validate_response, source_contract, QUOTATION_CONTRACT
+from .paper import MAX_SEGMENTS, segments, analysis_segments, analysis_keys, validate_checkpoint, checkpoint_version_parts
+from .schema import validate_response, source_contract, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT
 from .status import REVIEWED_STATUS, EXTERNAL_REVIEWED_STATUS
-from processing.records import ProcessingError, digest, now, stable_id
+from processing.records import ProcessingError, digest, now, stable_id, paper_from_dict
 
 
 REVIEW_VERSION = "segment-researcher-review-v1"
@@ -92,9 +92,11 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
         extraction = store.get("extraction", ident, version=extraction_version, content_hash=acquired["content_hash"])
         if not extraction:
             continue
-        chunks = segments(extraction["pages"], size=segment_chars)
+        chunks = analysis_segments(paper_from_dict(acquired["paper"]),extraction,segment_chars,prompt)
         source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
         key = stable_id(acquired["content_hash"], source_text, acquired["paper"]["title"], extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+        if prompt==SPAN_CONTRACT:
+            _,_,key=analysis_keys(paper_from_dict(acquired["paper"]),extraction,chunks,segment_chars,requested,request_profile,contract_version=prompt)
         by_key = {row["key"]: row for row in rows if row["version"] == version}
         selected = []
         for index, chunk in enumerate(chunks):
@@ -102,7 +104,8 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
             if checkpoint_key not in by_key:
                 continue
             row = by_key[checkpoint_key]
-            original = validate_response(row["record"]["response"],contract_version=source_contract({"prompt_version":prompt}))
+            original = (validate_checkpoint(row["record"],ident,extraction,chunks,index,segment_chars,contract_version=prompt) if prompt==SPAN_CONTRACT else
+                validate_response(row["record"]["response"],contract_version=source_contract({"prompt_version":prompt})))
             reported = set(model_lookup.get(stable_id(original), set()))
             recorded_model = row["record"].get("model_provenance", {}).get("provider_reported_model")
             if recorded_model:
@@ -112,7 +115,8 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
                 "response_digest": stable_id(original), "original_response": deepcopy(original),
                 "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk],
                 "requested_model": requested, "provider_reported_models": sorted(reported),
-                "prompt_version": prompt, "extraction_version": extraction_version})
+                "prompt_version": prompt, "extraction_version": extraction_version,
+                **({"span_selection_response":deepcopy(row["record"]["span_selection_response"]),"source_span_audit":deepcopy(row["record"]["source_span_audit"])} if prompt==SPAN_CONTRACT else {})})
         if selected:
             matches.append((version, extraction, selected, len(chunks)))
     if len(matches) > 1:
@@ -158,6 +162,10 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
     evidence_pages = sorted({e["page_number"] for claim in claims for e in claim["original"]["evidence"]})
     analysis_key = stable_id(acquired["content_hash"], [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]],
                              acquired["paper"]["title"], extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+    if contract==SPAN_CONTRACT:
+        _,_,analysis_key=analysis_keys(paper_from_dict(acquired["paper"]),extraction,
+            analysis_segments(paper_from_dict(acquired["paper"]),extraction,segment_chars,contract),segment_chars,
+            saved[0]["requested_model"],checkpoint_version_parts(version)[3],contract_version=contract)
     completed = any(row["key"] == analysis_key and row["record"].get("status") == "analyzed"
                     and row["record"].get("content_hash") == acquired["content_hash"]
                     and row["record"].get("extraction_version") == extraction["extraction_version"]
@@ -295,8 +303,8 @@ def apply_review(store, document, *, approve=False):
         "literature_verification_status": "not_performed", "validation_status": "researcher_approved_quote_locations_rechecked",
         "warnings": ["Researcher-reviewed segment interpretations; not automatically completed AI full-paper consolidation.",
                      "Researcher approval does not establish literature novelty or independent benchmark accuracy."], "errors": []}
-    if source_contract(bundle) == QUOTATION_CONTRACT:
-        analysis["source_analysis_contract"] = QUOTATION_CONTRACT
+    if source_contract(bundle) in LONG_QUOTE_CONTRACTS:
+        analysis["source_analysis_contract"] = source_contract(bundle)
     if bundle.get("provenance", {}).get("kind") == "external_chatgpt_draft":
         analysis.update(status=EXTERNAL_REVIEWED_STATUS, analysis_scope="researcher_reviewed_external_draft",
                         model="external ChatGPT assistance; model identity not independently verified",
@@ -315,6 +323,8 @@ def apply_review(store, document, *, approve=False):
             value["validation_status"] = "researcher_approved_quote_locations_rechecked"
             value["human_review_required"] = False
             value["researcher_approved"] = True
+            if source_contract(bundle)==SPAN_CONTRACT:
+                value["evidentiary_relevance"]="researcher_attested_support_not_independently_verified"
             value["source_claim_ids"] = item["source_claim_ids"]
             value["review_revision_id"] = revision_id
             value["review_notes"] = item["comment"]
