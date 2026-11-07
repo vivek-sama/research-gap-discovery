@@ -251,3 +251,74 @@ word bounds, fabricated quotes, physical pages, unsupported claims, old policies
 actual wire construction, multi-segment consolidation, checkpoint/cache/receipt
 preservation, single-paper isolation, explicit review and V5 citation integrity.
 Run them with `python -m unittest test_quotation_contract -v` before the full suite.
+
+## Offline investigation of the Perazzo source mismatch
+
+The authorized single-paper v5 request returned HTTP 200 / STOP and passed JSON
+and formatting validation. Its first gap's first evidence quote was rejected at
+`$.gaps[0].evidence[0].quote`, category `quote_not_found`, length 218 characters.
+The response did not become an accepted analysis, checkpoint or trusted cache.
+
+**Classification E: insufficient preserved evidence to establish the cause.**
+The actual quotation and its cited page number were not retained. The inspected
+database artifacts/events, matching HTTP cache keys and saved JSON artifacts
+contain no rejected analysis body. Capture was explicitly disabled, and the
+transport validates before caching. A failure label and length cannot establish
+whether this was a formatting difference, wrong-page citation, paraphrase or
+unsupported generation. Its wording must not be reconstructed from source text.
+It is also impossible to determine whether that unknown quote occurs elsewhere.
+
+The local investigation did establish:
+
+- The original PDF hash still matches the acquisition and extraction records.
+- Fresh parsing with the saved extraction engine reproduces all eight physical
+  pages' text exactly; physical numbering is 1–8. No mapping fault was observed.
+- The one-segment request contains all 34,630 extracted characters, with unchanged
+  page numbers and fragment offsets. Its reconstructed body hash matches the
+  approved preview and actual request audit. The prompt already requires verbatim
+  copying and original physical PDF page numbers.
+- The validator reaches `quote_not_found` only after the cited page exists in the
+  supplied context. Thus the number was in 1–8, but the specific page is unknown.
+
+These observations rule out an omitted page/context truncation or observed page
+mapping discrepancy in this request. They do not prove extraction perfectly
+represents every visual glyph, that Gemini copied faithfully, or that its claim
+was supported. No normalization, page reassignment or citation acceptance change
+is justified. The original response cannot be revalidated offline without the
+actual response. Another provider call cannot recover or prove its original cause.
+
+The only preventive code change adds content-free metadata to **future v5** quote
+mismatches: cited physical page, original and whitespace-normalized quote SHA-256,
+supplied page-text SHA-256/character count, and the matching-policy identifier.
+Digests use UTF-8 with `surrogatepass` so malformed model Unicode cannot suppress
+safe failure diagnostics. No quote text, source page text, headers or credentials
+are logged. No existing record is enriched or rewritten. Historical v2/v3/v4
+diagnostic shapes and every evidence contract/request identity remain unchanged.
+
+The private investigation inventory and report are in the ignored directory
+`data/perazzo-citation-forensics/`. Synthetic `test_citation_forensics` fixtures
+cover the observability gap, metadata privacy, unchanged historic diagnostics,
+Unicode/whitespace differences, wrong physical pages/printed labels, omitted
+context, full-page request inclusion and failure without accepted artifacts.
+
+### Recommended design before another live test
+
+No new live run is authorized by this investigation. A new model-generated
+analysis would need separate authorization; it is not needed for this audit.
+Before spending another attempt, consider an **explicitly opted-in**, bounded
+private quarantine for failed structured paper responses. Reuse the existing
+cross-paper quarantine's protections: exclusive immutable files, request/source
+hash manifest, credential screening, a fixed ignored directory, bounded size
+(for example 256 KiB per response), user-defined retention and no trusted-cache
+promotion. Keep validation failures and original receipts intact. This is a
+design recommendation, not an implemented capture path or permission to retain
+additional research content.
+
+If diagnosed responses establish that quote copying is unreliable, a separately
+reviewed new contract could supply deterministic page-numbered source spans with
+PDF hash, offsets and stable span IDs. Gemini would select span IDs; Python would
+attach exact source text and enforce length/page checks. This changes request
+architecture and must be designed and tested before implementation. It would
+prevent generated quote text, but would still require checks that selected spans
+support each interpretation. No fuzzy matching, silent substitution, automatic
+page repair, academic approval or literature novelty claim is proposed.
