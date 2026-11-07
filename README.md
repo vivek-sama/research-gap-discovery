@@ -43,6 +43,11 @@ retrieves exact quotations and physical pages. Source authenticity and substanti
 researcher review remain separate. Historical contracts and allowances are preserved;
 the documented preview and regression tests are offline.
 
+[Offline literal-prefix recovery](docs/offline-span-recovery.md) can revalidate a
+preserved v6 response under a separate, explicit policy. It produces an untrusted
+review preview and audit trail without changing v6 behavior, creating a trusted
+analysis, consuming an allowance or making a provider request.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use
