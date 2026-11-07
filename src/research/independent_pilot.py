@@ -181,6 +181,16 @@ class Pilot:
             raise ProcessingError("The selected analysis paper has no verified complete extraction.")
         return result
 
+    def _completed_analysis(self,item,paper):
+        value=self.store.get('analysis',item['paper_id'],item['analysis_version'],item['input_key'])
+        if value:
+            return validate_completion(value,item['paper_id'],self._extraction(paper),MODEL,
+                item['segments']>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract)
+        if self.analysis_contract==SPAN_CONTRACT:
+            from analysis.recovered import compatible_analysis
+            return compatible_analysis(self.store,item['paper_id'],item,model=MODEL,profile=PROFILE)
+        return None
+
     def _service(self):
         r=self.record()
         return ResearchService(self.store.data_dir,self.reports_dir,synthetic=r["synthetic"],
@@ -235,7 +245,7 @@ class Pilot:
                 raise ProcessingError("New compatible individual-paper analyses are required; external benchmark drafts are not substituted.")
             # Never silently use an older/default analysis configuration.
             for item in analysis_plan:
-                a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
+                a=self._completed_analysis(item,next(p for p in self._papers() if paper_id(p)==item['paper_id']))
                 if not a or a.get("analysis_id") not in {x.get("analysis_id") for x in plan["analyses"]}:
                     raise ProcessingError("Selected synthesis analyses do not match this pilot's exact profile and source scope.")
             inputs={"request_key":plan["request_key"],"source_key":plan["source_key"],"request_bytes":plan["request_bytes"],
@@ -255,8 +265,7 @@ class Pilot:
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
                     if checkpoint:
                         validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"],contract_version=self.analysis_contract);saved.append(i+1)
-                completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract)
+                completed=self._completed_analysis(item,paper)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
@@ -429,8 +438,8 @@ class Pilot:
         cached=[]
         for item in preview["inputs"]["papers"]:
             p=papers[item["paper_id"]]
-            a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract),"cache_hit":True})
+            a=self._completed_analysis(item,p)
+            if a:cached.append({**a,'cache_hit':True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
         capture=None

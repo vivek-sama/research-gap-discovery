@@ -87,6 +87,8 @@ A later separately authorized audited import must use a distinct recovery identi
 retain the original rejection/capture and resolution audit, recheck source identity,
 and enter the existing researcher-review safeguards. It must not fabricate a
 successful v6 provider response or silently replace the original wire selections.
+The separately authorized [recovered-paper import](recovered-paper-import.md)
+now provides that technical import while preserving pending academic approval.
 
 ## Testing and future request efficiency
 

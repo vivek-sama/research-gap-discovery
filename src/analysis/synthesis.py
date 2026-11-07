@@ -31,6 +31,15 @@ def source_catalog(analyses, store):
         if not usable_analysis(analysis):
             continue
         ident = analysis["paper_id"]
+        if (analysis.get('provenance') or {}).get('kind')=='audited_gemini_recovery':
+            from .recovered import load_source,raw_analysis,VERSION as RECOVERY_VERSION
+            source=load_source(store,ident,analysis.get('source_review_id'))
+            if not source or source['content_hash']!=analysis['content_hash']:
+                raise ProcessingError('Recovered analysis no longer matches its audited source.')
+            if analysis.get('status')=='analyzed':
+                stored=store.get('analysis',ident,RECOVERY_VERSION,source['recovery_import_id'])
+                if raw_analysis(stored)!=raw_analysis(analysis) or stored['provenance']!=analysis['provenance']:
+                    raise ProcessingError('Recovered source claims differ from their immutable import.')
         if analysis.get("status") == EXTERNAL_REVIEWED_STATUS:
             from analysis.external import external_source
             source = external_source(store, ident, analysis.get("source_review_id"))

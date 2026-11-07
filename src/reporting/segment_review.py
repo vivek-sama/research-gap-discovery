@@ -13,6 +13,8 @@ def _header(bundle):
     segments = bundle.get("original_segments", [])
     requested = sorted({s["requested_model"] for s in segments})
     reported = sorted({m for s in segments for m in s["provider_reported_models"]})
+    if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+        requested=[bundle['requested_model']];reported=bundle['provider_reported_models']
     original_status = bundle.get("original_ai_analysis_status", "not recorded")
     return f'''<header><p class="tag">LOCAL RESEARCH REVIEW · no provider calls</p><h1>{h(bundle["paper"]["title"])}</h1>
 <p>{h(", ".join(bundle["paper"].get("authors", [])))} · {h(bundle["paper"].get("year"))} · {paper_links(bundle["paper"])}</p>
@@ -26,6 +28,10 @@ def _header(bundle):
 
 def _originals(bundle):
     rows = []
+    if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+        rows.append('<details><summary>Original rejected structured response and offline recovery lineage</summary><p>No successful native v6 checkpoint was fabricated.</p><pre>'+
+            h(json.dumps({'original_selection_response':bundle['original_rejected_selection'],
+                'recovery_provenance':bundle['provenance'],'resolution_audit':bundle['resolution_audit']},ensure_ascii=False,indent=2))+'</pre></details>')
     for segment in bundle.get("original_segments", []):
         number = segment["segment_number"]
         rows.append(f'<details><summary>Original segment {number} — unchanged model output</summary><p>Checkpoint {h(segment["checkpoint_key"])} · {h(segment["checkpoint_version"])}</p><pre>{h(json.dumps(segment["original_response"], ensure_ascii=False, indent=2))}</pre></details>')
@@ -65,7 +71,8 @@ def segment_report_content(bundle, revision=None):
 <p>Reviewed/consolidated source IDs: {h(item.get("source_claim_ids", []) if item else [claim["claim_id"]])}</p>
 <details><summary>Original wording, preserved separately</summary><pre>{h(json.dumps(claim["original"], ensure_ascii=False, indent=2))}</pre><p>Checkpoint keys: {h(claim["checkpoint_keys"])}</p></details></article>''')
     reviewed = bool(revision and revision.get("approved"))
-    content = _header(bundle) + f'<h2>{"Researcher-reviewed segment results" if reviewed else "Provisional segment-derived research findings"}</h2><p>Researcher review: {h(revision.get("reviewer") if revision else "None recorded")}. Approval timestamp: {h(revision.get("created_at") if reviewed else "Not approved")}. This is not automatically completed AI full-paper consolidation.</p>'
+    title=("Researcher-reviewed segment results" if reviewed else "Provisional recovered individual-paper analysis" if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery' else "Provisional segment-derived research findings")
+    content = _header(bundle) + f'<h2>{title}</h2><p>Researcher review: {h(revision.get("reviewer") if revision else "None recorded")}. Approval timestamp: {h(revision.get("created_at") if reviewed else "Not approved")}. This is not automatically completed AI full-paper consolidation.</p>'
     content += f'<p>Recovered question formulations: {sum(c["role"] == "gaps" for c in bundle["claims"])}. No cross-paper relationship or literature verification is inferred from this single-paper review.</p>'
     if revision:
         count = sum(i["role"] == "gaps" and i["decision"] == "select" for i in review_items)

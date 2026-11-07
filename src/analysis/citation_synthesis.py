@@ -76,6 +76,8 @@ def from_analyses(catalog, analyses, store, *, synthetic):
         paper.update(physical_pdf_pages=len(extraction["pages"]), extraction_status=a["extraction_status"],
             provenance={"origin": a["status"], "model": a.get("model"), "analysis_id": a.get("analysis_id")},
             warnings=a.get("warnings", []), quarantined_claim_count=0)
+        if (a.get('provenance') or {}).get('kind')=='audited_gemini_recovery':
+            paper['provenance'].update(deepcopy(a['provenance']))
     for c in result["claims"].values():
         c.update(role="gaps" if c["type"] == "gap" else c["type"],
             interpretation={"question": c["text"], "kind": c.get("gap_kind")} if c["type"] == "gap" else {"text": c["text"]},

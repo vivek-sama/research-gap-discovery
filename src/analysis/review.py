@@ -66,6 +66,10 @@ def duplicate_hints(claims):
 
 
 def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
+    from .recovered import load_source,VERSION as RECOVERED_VERSION
+    if source_version is None or source_version==RECOVERED_VERSION:
+        recovered=load_source(store,ident)
+        if recovered:return recovered
     from .external import external_source
     external = external_source(store, ident)
     if external and source_version is None:
@@ -250,6 +254,9 @@ def apply_review(store, document, *, approve=False):
         if changed and not comment.strip():
             raise ProcessingError("Edits, attribution changes and merged questions require a reviewer explanation.")
         checked = validate_gap(proposed, extraction["pages"], ident, bundle["content_hash"],contract_version=source_contract(bundle)) if item["role"] == "gaps" else validate_claim(proposed, extraction["pages"], ident, bundle["content_hash"],contract_version=source_contract(bundle))
+        if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+            notes=[note for cid in ids for note in sources[cid].get('review_concerns',[])]
+            checked['warnings']=list(dict.fromkeys([*checked['warnings'],*notes]))
         if item["decision"] == "select":
             if selected_ids.intersection(ids):
                 raise ProcessingError("An original claim is selected twice; explicitly consolidate or deselect duplicates.")
@@ -305,6 +312,10 @@ def apply_review(store, document, *, approve=False):
                      "Researcher approval does not establish literature novelty or independent benchmark accuracy."], "errors": []}
     if source_contract(bundle) in LONG_QUOTE_CONTRACTS:
         analysis["source_analysis_contract"] = source_contract(bundle)
+    if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+        analysis.update(provenance=deepcopy(bundle['provenance']),review_concerns=deepcopy(bundle['review_concerns']),
+            recovery_import_id=bundle['recovery_import_id'],analysis_scope='researcher_reviewed_recovered_analysis',
+            model='researcher-reviewed recovered Gemini analysis',warnings=[*analysis['warnings'],*bundle['warnings']])
     if bundle.get("provenance", {}).get("kind") == "external_chatgpt_draft":
         analysis.update(status=EXTERNAL_REVIEWED_STATUS, analysis_scope="researcher_reviewed_external_draft",
                         model="external ChatGPT assistance; model identity not independently verified",
@@ -339,6 +350,9 @@ def apply_review(store, document, *, approve=False):
 def review_source(store, ident, source_id):
     """Resolve explicit external lineage or legacy checkpoints through one gate."""
     from .external import external_source
+    if source_id.startswith('recovered-review-'):
+        from .recovered import load_source
+        return load_source(store,ident,source_id)
     if source_id.startswith("external-review-"):
         return external_source(store, ident, source_id)
     return store.get("segment_review_source", ident, REVIEW_VERSION, source_id)

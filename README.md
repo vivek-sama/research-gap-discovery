@@ -48,6 +48,11 @@ preserved v6 response under a separate, explicit policy. It produces an untruste
 review preview and audit trail without changing v6 behavior, creating a trusted
 analysis, consuming an allowance or making a provider request.
 
+[Audited recovered-paper import](docs/recovered-paper-import.md) connects an
+explicitly authorized reconstruction to existing provisional analysis and review
+storage. Perazzo's technical import is complete; academic approval remains pending.
+The guide explains access, provenance, review concerns and remaining-paper readiness.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use
