@@ -10,6 +10,7 @@ from discovery.transport import request_cache_key
 from .evidence import validate_claim, validate_gap, validate_evidence
 from .schema import (ANALYSIS_SCHEMA, validate_response, LEGACY_CONTRACT, BOUNDED_CONTRACT,
     CONTRACTS, STRICT_CONTRACTS, RECOVERY_CONTRACT, RECOVERY_INSTRUCTIONS,
+    QUOTATION_CONTRACT, QUOTATION_INSTRUCTIONS, source_contract,
     BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
 from .response_validation import parse_json, validate_source_quotes
 from .quote_recovery import recover_quotes
@@ -50,7 +51,7 @@ def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profi
     return version, version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version, key
 
 
-def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars):
+def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars, *, contract_version=LEGACY_CONTRACT):
     """Legacy response-only checkpoints remain valid; supplied lineage must match."""
     expected = {"paper_id": ident, "source_pdf_hash": extraction["content_hash"],
                 "extraction_version": extraction["extraction_version"], "segment_chars": segment_chars,
@@ -58,7 +59,7 @@ def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_ch
                 "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunks[index]]}
     if any(k in checkpoint and checkpoint[k] != value for k, value in expected.items()):
         raise AnalysisFailure("Saved segment lineage does not match the original PDF/extraction and input key; no checkpoint was resubmitted.", "checkpoint_mismatch")
-    return validate_response(checkpoint["response"])
+    return validate_response(checkpoint["response"], contract_version=contract_version)
 
 
 def cached_consolidation(cached, catalog):
@@ -83,6 +84,7 @@ def request_body(payload, schema, instruction, max_tokens, *, contract_version=L
 
 
 def validate_completion(cached, ident, extraction, model, strict_citations):
+    contract = source_contract(cached)
     expected = {"paper_id": ident, "status": "analyzed", "content_hash": extraction["content_hash"],
                 "extraction_version": extraction["extraction_version"], "model": model}
     if any(cached.get(k) != v for k, v in expected.items()):
@@ -95,11 +97,11 @@ def validate_completion(cached, ident, extraction, model, strict_citations):
             fields = ("question", "kind", "reason_unanswered") if role == "gaps" else ("text",)
             value = {k: claim[k] for k in fields}
             value["evidence"] = [{k: e[k] for k in ("quote", "page_number")} for e in claim["evidence"]]
-            if strict_citations and any(e["validation_status"] != "verified_quote" for e in validate_evidence(value["evidence"], extraction["pages"], ident, extraction["content_hash"])):
+            if strict_citations and any(e["validation_status"] != "verified_quote" for e in validate_evidence(value["evidence"], extraction["pages"], ident, extraction["content_hash"], contract_version=contract)):
                 raise AnalysisFailure("Completed consolidation cache has invalid source citations; no new completion or provider call was made.", "cache_validation")
             restored.append(value)
         raw[role] = restored[0] if role == "research_objective" else restored
-    validate_response(raw)
+    validate_response(raw, contract_version=contract)
     return cached
 
 
@@ -163,9 +165,10 @@ class PaperAnalyzer:
 
     def body(self, payload, schema=None, instruction=None, max_tokens=8192):
         bounded=self.contract_version in STRICT_CONTRACTS
-        if schema is None:schema=bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])]) if bounded else ANALYSIS_SCHEMA
+        if schema is None:schema=bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])],contract_version=self.contract_version) if bounded else ANALYSIS_SCHEMA
         if instruction is None:
-            instruction=(RECOVERY_INSTRUCTIONS if self.contract_version==RECOVERY_CONTRACT
+            instruction=(QUOTATION_INSTRUCTIONS if self.contract_version==QUOTATION_CONTRACT else
+                         RECOVERY_INSTRUCTIONS if self.contract_version==RECOVERY_CONTRACT
                          else BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS)
         value = request_body(payload, schema, instruction, max_tokens,contract_version=self.contract_version)
         if self.request_profile:
@@ -218,12 +221,12 @@ class PaperAnalyzer:
             if audit:self.last_quote_recovery = audit
             return corrected
         check=(recover if self.contract_version==RECOVERY_CONTRACT else
-               (lambda v:validate_source_quotes(v,payload["source_fragments"]))
+               (lambda v:validate_source_quotes(v,payload["source_fragments"],contract_version=self.contract_version))
                if self.contract_version in STRICT_CONTRACTS else validate_response)
         return check(self._request_json(payload,validate=check))
 
     def _consolidate(self, paper, responses, ident, segment_version, content_key, *, before_request=None):
-        catalog = make_catalog(responses)
+        catalog = make_catalog(responses,contract_version=self.contract_version)
         payload = {"paper_title": paper.title, "catalog": catalog}
         if payload_bytes(payload) > 180000:
             raise ProcessingError("Consolidation catalog exceeds its bound; checkpoints preserved without truncation.")
@@ -294,8 +297,8 @@ class PaperAnalyzer:
                 chunk_key = stable_id(content_key, index, chunk)
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
-                    value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars)
-                    if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(value,chunks[index])
+                    value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars,contract_version=self.contract_version)
+                    if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(value,chunks[index],contract_version=self.contract_version)
                     segment_recovery = checkpoint.get("quote_recovery_audit", [])
                     provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
@@ -321,12 +324,12 @@ class PaperAnalyzer:
                 stage = "consolidation"
                 final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key, before_request=require_approval)
             stage = "evidence_validation"
-            validate_response(final)
-            if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(final,pages)
-            validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
+            validate_response(final,contract_version=self.contract_version)
+            if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(final,pages,contract_version=self.contract_version)
+            validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum,contract_version=self.contract_version)}
             for key in ("main_findings", "limitations", "future_research"):
-                validated[key] = [validate_claim(item, pages, ident, checksum) for item in final[key]]
-            validated["gaps"] = [validate_gap(gap, pages, ident, checksum) for gap in final["gaps"]]
+                validated[key] = [validate_claim(item, pages, ident, checksum,contract_version=self.contract_version) for item in final[key]]
+            validated["gaps"] = [validate_gap(gap, pages, ident, checksum,contract_version=self.contract_version) for gap in final["gaps"]]
             if len(chunks) > 1 and invalid_citations(validated):
                 base.update(validated)  # Keep diagnostics visible, never as a usable completion artifact.
                 raise AnalysisFailure("Selected consolidation citations do not match the original physical PDF pages. Check source evidence or use explicit researcher review; no completed analysis was saved.", "invalid_citations")

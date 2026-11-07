@@ -22,9 +22,25 @@ ANALYSIS_SCHEMA = {"type": "OBJECT", "properties": {
 LEGACY_CONTRACT = "individual-paper-v2"
 BOUNDED_CONTRACT = "individual-paper-v3"
 RECOVERY_CONTRACT = "individual-paper-v4"
-STRICT_CONTRACTS = (BOUNDED_CONTRACT, RECOVERY_CONTRACT)
+QUOTATION_CONTRACT = "individual-paper-v5"
+STRICT_CONTRACTS = (BOUNDED_CONTRACT, RECOVERY_CONTRACT, QUOTATION_CONTRACT)
 CONTRACTS = (LEGACY_CONTRACT, *STRICT_CONTRACTS)
 MAX_DIAGNOSTICS = 64
+
+
+def quote_limit(contract_version=LEGACY_CONTRACT):
+    if contract_version not in CONTRACTS:
+        raise ProcessingError("Unsupported paper-analysis contract.")
+    return 400 if contract_version == QUOTATION_CONTRACT else 300
+
+
+def source_contract(record):
+    """Resolve formatting policy from stored source lineage, never browser flags."""
+    for version in (record.get('source_analysis_contract'), record.get('prompt_version'),
+                    (record.get('source_checkpoint_version') or '').split(':', 1)[0]):
+        if version in CONTRACTS:
+            return version
+    return LEGACY_CONTRACT
 
 
 def value_type(value):
@@ -47,8 +63,9 @@ class ValidationFailure(ProcessingError):
         super().__init__(first["path"]+": "+first["category"])
 
 
-def validate_response(value):
-    """Same local bounds as v2, with bounded, content-free field diagnostics."""
+def validate_response(value, *, contract_version=LEGACY_CONTRACT):
+    """Versioned quotation length; other bounds and content-free diagnostics stay fixed."""
+    maximum_quote = quote_limit(contract_version)
     errors=[]
     def add(path,category,expected,actual,**counts):
         if len(errors)<MAX_DIAGNOSTICS:errors.append(issue(path,category,expected,actual,**counts))
@@ -74,7 +91,7 @@ def validate_response(value):
         for i,item in enumerate(items[:4]):
             at=f"{path}[{i}]"
             if not keys(item,("quote","page_number"),at):continue
-            text(item["quote"],300,at+".quote")
+            text(item["quote"],maximum_quote,at+".quote")
             if isinstance(item["quote"],str) and len(item["quote"].split())>50:
                 add(at+".quote","max_words",{"max_words":50},item["quote"],word_count=len(item["quote"].split()))
             page=item["page_number"]
@@ -100,12 +117,13 @@ def validate_response(value):
     return value
 
 
-def bounded_schema(page_numbers=()):
+def bounded_schema(page_numbers=(), *, contract_version=LEGACY_CONTRACT):
     """Documented responseSchema subset. String lengths also remain local checks.
 
     Descriptions carry character/word rules rather than relying on newer or
     unenforced string-length keywords in a model's schema implementation.
     """
+    maximum_quote = quote_limit(contract_version)
     schema=deepcopy(ANALYSIS_SCHEMA)
     def annotate(node):
         if node["type"]=="ARRAY":
@@ -115,7 +133,7 @@ def bounded_schema(page_numbers=()):
         elif node["type"]=="OBJECT":
             for name,child in node["properties"].items():
                 if child["type"]=="STRING":
-                    limit=300 if name=="quote" else 1500 if name=="question" else 2000
+                    limit=maximum_quote if name=="quote" else 1500 if name=="question" else 2000
                     child["description"]=(f"Nonempty text, at most {limit} Unicode characters. "
                         +("Exact original source text, at most 50 words; never paraphrase a quote." if name=="quote" else "Use concise wording; acknowledge uncertainty explicitly."))
                 if name=="page_number":
@@ -160,3 +178,9 @@ RECOVERY_INSTRUCTIONS = BOUNDED_INSTRUCTIONS.replace(
     "Quotations must be verbatim: never paraphrase, invent evidence, join separate\n"
     "passages, or insert ellipses. Use the exact physical PDF page number. If no\n"
     "concise verbatim passage supports the interpretation, return evidence [].")
+
+
+# New wire instructions contain no legacy quotation ceiling. Historical strings
+# above stay byte-for-byte unchanged for exact request reconstruction.
+QUOTATION_INSTRUCTIONS = RECOVERY_INSTRUCTIONS.replace('<=300', '<=400').replace(
+    'maximum remains 300 characters', 'maximum is 400 characters')

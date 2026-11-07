@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from analysis.evidence import compact, validate_evidence
 from analysis.review import REVIEW_VERSION, apply_review, artifact_rows, draft_document, prepare_review
-from analysis.schema import validate_response
+from analysis.schema import validate_response, quote_limit, source_contract
 from analysis.status import REVIEWED_STATUSES, latest_analysis, usable_analysis
 from processing.records import ProcessingError, ProcessingStore, digest, paper_from_dict, paper_id, stable_id
 from research.segment_review import export_review_packet
@@ -275,11 +275,12 @@ class ResearchService:
 
     def evidence(self, ident, body):
         strict_keys(body, {"evidence"})
-        validate_response({"research_objective": {"text": "Evidence check", "evidence": body["evidence"]},
-                           "main_findings": [], "limitations": [], "future_research": [], "gaps": []})
         bundle = self.bundle(ident)
+        contract = source_contract(bundle)
+        validate_response({"research_objective": {"text": "Evidence check", "evidence": body["evidence"]},
+                           "main_findings": [], "limitations": [], "future_research": [], "gaps": []},contract_version=contract)
         extraction = self.store.get("extraction", ident, bundle.get("extraction_version"), bundle.get("content_hash")) or {}
-        return {"evidence": validate_evidence(body["evidence"], extraction.get("pages", []), ident, bundle.get("content_hash"))}
+        return {"evidence": validate_evidence(body["evidence"], extraction.get("pages", []), ident, bundle.get("content_hash"),contract_version=contract)}
 
     def page(self, ident, page_number, quote=""):
         self._pdf(ident)
@@ -288,10 +289,10 @@ class ResearchService:
         page = next((p for p in extraction.get("pages", []) if p["page_number"] == page_number), None)
         if not page:
             raise APIError("That physical PDF page is not available in the saved extraction.", 404)
-        if not isinstance(quote, str) or len(quote) > 300:
-            raise APIError("Use a saved quotation of at most 300 characters.")
+        if not isinstance(quote, str) or len(quote) > quote_limit(source_contract(bundle)):
+            raise APIError(f"Use a saved quotation of at most {quote_limit(source_contract(bundle))} characters.")
         highlight = None
-        validation = validate_evidence([{"page_number": page_number, "quote": quote}], [page], ident, bundle.get("content_hash"))[0] if quote else None
+        validation = validate_evidence([{"page_number": page_number, "quote": quote}], [page], ident, bundle.get("content_hash"),contract_version=source_contract(bundle))[0] if quote else None
         if validation and validation["validation_status"] == "verified_quote":
             normalized, positions = [], []
             for word in re.finditer(r"\S+", page["text"]):

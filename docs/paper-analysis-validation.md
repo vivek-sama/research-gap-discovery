@@ -77,7 +77,7 @@ or reports. Existing successful-response research caches are unchanged.
 ## Versioning and use
 
 V2 remains the compatibility default for historical scope/key reconstruction and
-explicit resumption. V3 must be selected for the repaired live test:
+explicit resumption. The historical v3 repair used this explicit selection:
 
 ```powershell
 $python = "$env:LOCALAPPDATA/venvs/research-gap-discovery/Scripts/python.exe"
@@ -198,3 +198,56 @@ the complete Python regression suite above. Fixtures cover 180/299/300 character
 recoverable/unrecoverable 307-character quotes, qualifications, source/page errors,
 immutable originals, audited checkpoint/cache reuse, strict version separation,
 and failure-before-second-request behavior. No real model reliability is claimed.
+
+## Current contract: 400 characters, with unchanged source verification
+
+`individual-paper-v5` permits **400 Unicode code points per quotation** while
+retaining the **50 whitespace-word maximum**. This individual-paper contract is
+separate from `source-aware-synthesis-v5`, the existing cross-paper citation engine.
+V2/v3/v4 remain at 300 characters; their instructions, schemas, caches, receipts,
+allowances and source interpretations are unchanged. No records are migrated.
+
+Quotation length is a formatting check. Text location on the original physical
+PDF page is a separate integrity check. A located 307-character quote can pass;
+an invented 150-character quote cannot. The new contract never shortens or rewrites
+quotations. Quotes over 400 characters or 50 words fail formatting; unlocated text
+and incorrect physical pages fail source verification. Existing whitespace
+normalization for PDF extraction remains unchanged. Empty evidence remains explicit
+uncertainty, never invented support.
+
+One contract-aware limit is used by local JSON validation, outgoing prompt and
+response-schema descriptions, checkpoint/completed-cache validation, segment
+consolidation, source evidence checks, researcher review, API evidence viewing and
+the synthesis source catalog. Stored lineage chooses the policy; browser requests
+cannot change it. Approved reviews retain the original analysis contract for future
+source rechecks. Consolidation still selects original claim IDs without rewriting
+quotes. Historical catalog and request shapes are unchanged; new consolidation
+catalogs explicitly carry their source contract. V5 citation rules are unchanged.
+
+Wire-level mocked tests inspect the actual `PaperAnalyzer` request, including its
+400-character descriptions, 50-word instructions, model endpoint, contract marker,
+JSON output schema and unchanged `flash-lite-minimal-v1` configuration. There is
+no legacy 300-character ceiling in the new instructions/schema descriptions.
+
+The pilot supports `--analysis-paper-id` for one already selected paper with the
+new contract. It filters only the analysis stage; all five selected IDs remain
+frozen. The target, excluded paper IDs, exact PDF/extraction/body hashes and model
+participate in a new scope. Single-paper mode cannot run synthesis. A compatible
+one-segment Perazzo stage has a ceiling of **one HTTP attempt**, no consolidation,
+no Bai/Zhao request, no retries and no fallback:
+
+```powershell
+& $python -m research.pilot_cli preview --pilot-id $pilot --stage analysis --analysis-contract individual-paper-v5 --analysis-paper-id paper-1c0a8ff08a2e17299bf5b581de4571e6
+```
+
+This preview is offline and does not create approval or allowance files. A live
+run requires new exact-scope authorization and source-sharing consent; old unused
+balances cannot authorize a changed contract. Successful results remain provisional,
+with researcher approval and literature verification pending. Matching a quotation
+does not establish semantic support or verify a claim's academic interpretation.
+
+The synthetic tests in `test_quotation_contract` cover 299/307/400/401 characters,
+word bounds, fabricated quotes, physical pages, unsupported claims, old policies,
+actual wire construction, multi-segment consolidation, checkpoint/cache/receipt
+preservation, single-paper isolation, explicit review and V5 citation integrity.
+Run them with `python -m unittest test_quotation_contract -v` before the full suite.

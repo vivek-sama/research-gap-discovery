@@ -3,6 +3,7 @@
 import re
 
 from processing.records import stable_id
+from .schema import LEGACY_CONTRACT, QUOTATION_CONTRACT, quote_limit
 
 
 FIELD_CLAIM = re.compile(r"\b(no (?:prior |previous |other )?(?:research|studies|study|literature)|never (?:been )?(?:studied|researched|addressed)|first (?:ever |study|paper)|entire (?:field|literature)|nobody has|no one has|globally novel)\b", re.I)
@@ -13,13 +14,15 @@ def compact(text):
     return " ".join(text.split())
 
 
-def validate_evidence(evidence, pages, ident, content_hash):
+def validate_evidence(evidence, pages, ident, content_hash, *, contract_version=LEGACY_CONTRACT):
+    maximum_quote = quote_limit(contract_version)
     source = {page["page_number"]: page["text"] for page in pages}
     result = []
     for item in evidence:
         page, quote = item["page_number"], item["quote"]
         valid_page = type(page) is int and page in source
-        valid_quote = isinstance(quote, str) and bool(quote.strip()) and len(quote) <= 300
+        valid_quote = (isinstance(quote, str) and bool(quote.strip()) and len(quote) <= maximum_quote
+                       and (contract_version != QUOTATION_CONTRACT or len(quote.split()) <= 50))
         status = "verified_quote" if valid_page and valid_quote and compact(quote) in compact(source[page]) else "invalid_page" if not valid_page else "quote_not_found"
         result.append({"evidence_id": "evidence-" + stable_id(ident, content_hash, page, compact(quote)),
                        "page_number": page, "quote": quote, "validation_status": status,
@@ -27,8 +30,8 @@ def validate_evidence(evidence, pages, ident, content_hash):
     return result
 
 
-def validate_claim(claim, pages, ident, checksum):
-    evidence = validate_evidence(claim["evidence"], pages, ident, checksum)
+def validate_claim(claim, pages, ident, checksum, *, contract_version=LEGACY_CONTRACT):
+    evidence = validate_evidence(claim["evidence"], pages, ident, checksum, contract_version=contract_version)
     warnings = []
     if not evidence or any(e["validation_status"] != "verified_quote" for e in evidence):
         warnings.append("Supporting passage missing or not located on the claimed page.")
@@ -39,8 +42,8 @@ def validate_claim(claim, pages, ident, checksum):
             "human_review_required": True}
 
 
-def validate_gap(gap, pages, ident, checksum):
-    claim = validate_claim({"text": gap["question"], "evidence": gap["evidence"]}, pages, ident, checksum)
+def validate_gap(gap, pages, ident, checksum, *, contract_version=LEGACY_CONTRACT):
+    claim = validate_claim({"text": gap["question"], "evidence": gap["evidence"]}, pages, ident, checksum, contract_version=contract_version)
     if gap["kind"] == "explicit" and not any(AUTHOR_LIMIT.search(e["quote"]) for e in claim["evidence"]):
         claim["warnings"].append("Explicit author attribution is not established by a recognizable limitation/future-research passage.")
     if FIELD_CLAIM.search(gap["reason_unanswered"]):

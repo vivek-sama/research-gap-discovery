@@ -1,7 +1,7 @@
 """Content-free JSON and original-source citation diagnostics for paper analysis."""
 import json
 from .evidence import compact
-from .schema import ValidationFailure,issue,validate_response
+from .schema import LEGACY_CONTRACT,ValidationFailure,issue,validate_response
 
 KNOWN_FIELDS={"research_objective","main_findings","limitations","future_research","gaps",
     "text","evidence","quote","page_number","question","kind","reason_unanswered"}
@@ -29,9 +29,9 @@ def parse_json(raw):
         raise ValidationFailure([issue("$","invalid_json",{"format":"finite JSON with unique keys"},raw)]) from None
 
 
-def validate_source_quotes(value,pages):
+def validate_source_quotes(value,pages,*,contract_version=LEGACY_CONTRACT):
     """Empty support is explicit uncertainty. Supplied false citations are errors."""
-    validate_response(value)
+    validate_response(value,contract_version=contract_version)
     source={}
     for page in pages:source[page["page_number"]]=source.get(page["page_number"],"")+page["text"]
     errors=[]

@@ -30,7 +30,9 @@ def main(argv=None):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
         if name in {"preview","analyze","recover","advance","synthesize","report"}:
             cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
-                help="Use individual-paper-v3 for bounded new analysis; v2 preserves historical request/cache identities.")
+                help="Use individual-paper-v5 for 400-character quotes; v2/v3/v4 preserve historical contracts.")
+        if name in {"preview","analyze"}:
+            cmd.add_argument("--analysis-paper-id", help="Analyze one already selected paper using individual-paper-v5; selection remains unchanged.")
         if name in {"preview","acquire","recover"}:cmd.add_argument("--source-plan")
         if name in {"preview","analyze"}:cmd.add_argument("--available-only",action="store_true")
         if name=="sources":
@@ -87,7 +89,8 @@ def main(argv=None):
             else:
                 pilot=Pilot(store,args.pilot_id,reports_dir=args.reports_dir,
                     source_plan=getattr(args,"source_plan",None),available_only=getattr(args,"available_only",False),
-                    analysis_contract=getattr(args,"analysis_contract",LEGACY_CONTRACT))
+                    analysis_contract=getattr(args,"analysis_contract",LEGACY_CONTRACT),
+                    analysis_paper_id=getattr(args,"analysis_paper_id",None))
                 command=args.command
                 def read_json(path):
                     path=Path(path)

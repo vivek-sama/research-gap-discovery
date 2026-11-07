@@ -75,7 +75,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                 missing.append(index + 1)
                 continue
             try:
-                responses.append(validate_checkpoint(saved[key], ident, extraction, chunks, index, segment_chars))
+                responses.append(validate_checkpoint(saved[key], ident, extraction, chunks, index, segment_chars,contract_version=prompt))
             except (ProcessingError, ValueError, TypeError, KeyError):
                 invalid.append(index + 1)
         report.update(successful_checkpoints=len(responses), missing_segments=missing, invalid_segments=invalid,
@@ -95,8 +95,8 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
             validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt in STRICT_CONTRACTS)
             report["completed_analysis"] = True
         if responses:
-            catalog = make_catalog(responses)
-            checked = validate_evidence(list(catalog["evidence"].values()), extraction["pages"], ident, acquired["content_hash"])
+            catalog = make_catalog(responses,contract_version=prompt)
+            checked = validate_evidence(list(catalog["evidence"].values()), extraction["pages"], ident, acquired["content_hash"],contract_version=prompt)
             report.update(catalog_valid=True, candidate_claims=len(catalog["claims"]),
                           catalog_digest=stable_id(catalog),
                           distinct_supporting_passages=len(checked), invalid_citations=sum(e["validation_status"] != "verified_quote" for e in checked))

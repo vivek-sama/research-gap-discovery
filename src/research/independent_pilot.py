@@ -13,7 +13,7 @@ from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
 from analysis.paper import PaperAnalyzer, analysis_keys, segments, validate_checkpoint, validate_completion
-from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, STRICT_CONTRACTS, CONTRACTS
+from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRACT, STRICT_CONTRACTS, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
@@ -66,7 +66,7 @@ class Pilot:
     """Checkpoints are artifacts/events in the existing processing SQLite database."""
     def __init__(self, store, ident, *, reports_dir=None, opener=None, mocked=False,
                  downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False,
-                 analysis_contract=LEGACY_CONTRACT):
+                 analysis_contract=LEGACY_CONTRACT, analysis_paper_id=None):
         if not re.fullmatch(r"pilot-[a-f0-9]{32}",ident or ""):
             raise ProcessingError("Use a saved pilot ID.")
         self.store, self.ident = store, ident
@@ -76,6 +76,10 @@ class Pilot:
         self.source_plan, self.available_only = source_plan, available_only
         if analysis_contract not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
         self.analysis_contract=analysis_contract
+        self.analysis_paper_id=analysis_paper_id
+        if analysis_paper_id is not None and (analysis_contract != QUOTATION_CONTRACT
+                or analysis_paper_id not in self.record()['selected']):
+            raise ProcessingError("Single-paper analysis requires the new quotation contract and an already selected paper.")
         if mocked and not self.record()["synthetic"]:
             raise ProcessingError("Mock execution is restricted to synthetic pilot records.")
 
@@ -157,6 +161,7 @@ class Pilot:
         if r.get("model")!=MODEL or r.get("request_profile")!=PROFILE:
             raise ProcessingError("This pilot's model configuration is unsupported; incompatible caches cannot be reused.")
         for paper in self._papers():
+            if self.analysis_paper_id is not None and paper_id(paper)!=self.analysis_paper_id:continue
             try:e=self._extraction(paper)
             except (ProcessingError,OSError):
                 if self.available_only:continue
@@ -173,6 +178,8 @@ class Pilot:
                 "segments":len(chunks),"consolidation_requests":int(len(chunks)>1),"segment_version":version,
                 "analysis_version":final,"input_key":key,"segment_request_sha256":[signature(b) for b in bodies]})
             result[-1]["segment_request_bytes"]=sizes
+        if self.analysis_paper_id is not None and not result:
+            raise ProcessingError("The selected analysis paper has no verified complete extraction.")
         return result
 
     def _service(self):
@@ -212,12 +219,16 @@ class Pilot:
                 "segment_chars":r["segment_chars"],"partial_text_requires_explicit_permission":True}
             if self.analysis_contract in STRICT_CONTRACTS:
                 inputs.update(analysis_contract=self.analysis_contract,failure_policy="stop_before_next_paper_after_validation_or_provider_failure")
-            if self.available_only:
+            if self.analysis_paper_id is not None:
+                inputs.update(batch_version="single-paper-analysis-v1",selected=r['selected'],
+                    analysis_paper_id=self.analysis_paper_id,
+                    excluded_from_this_stage=[pid for pid in r['selected'] if pid!=self.analysis_paper_id])
+            elif self.available_only:
                 inputs.update(batch_version="available-paper-analysis-v1",selected=r["selected"],
                     missing=[pid for pid in r["selected"] if pid not in {p["paper_id"] for p in inputs["papers"]}])
             ceiling=sum(p["segments"]+p["consolidation_requests"] for p in inputs["papers"])
         elif stage=="synthesis":
-            if self.available_only:
+            if self.available_only or self.analysis_paper_id is not None:
                 raise ProcessingError("Synthesis always requires the entire frozen selection; reopen without --available-only.")
             analysis_plan=self._analysis_plan()
             plan=prepare_sources(self._service(),{**self._session_fields(),"synthesis_contract":v5.VERSION})
@@ -244,7 +255,7 @@ class Pilot:
                 for i,chunk in enumerate(chunks):
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
                     if checkpoint:
-                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"]);saved.append(i+1)
+                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"],contract_version=self.analysis_contract);saved.append(i+1)
                 completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
                 if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract in STRICT_CONTRACTS)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
@@ -434,9 +445,9 @@ class Pilot:
                 for j,chunk in enumerate(ch):
                     checkpoint=self.store.get("analysis_segment",i["paper_id"],i["segment_version"],_chunk_key(i["input_key"],j,chunk))
                     if not checkpoint:raise ProcessingError("Consolidation requires all original segment checkpoints.")
-                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"]))
+                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"],contract_version=self.analysis_contract))
                 expected=PaperAnalyzer(self.store,None,key,MODEL,request_profile=PROFILE,contract_version=self.analysis_contract).body(
-                    {"paper_title":p.title,"catalog":make_catalog(responses)},SELECTION_SCHEMA,
+                    {"paper_title":p.title,"catalog":make_catalog(responses,contract_version=self.analysis_contract)},SELECTION_SCHEMA,
                     CONSOLIDATION_INSTRUCTION+"\nConsolidation version: "+CONSOLIDATION_VERSION,CONSOLIDATION_OUTPUT_TOKENS)
                 if len(ch)<2 or body!=expected:raise ProcessingError("Analysis request is outside the approved source segments and exact checkpoint consolidation.")
             transport=BoundedTransport(self.store,gate,policy,opener=self.opener)
