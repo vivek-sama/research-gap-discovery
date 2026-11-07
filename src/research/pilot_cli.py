@@ -64,7 +64,10 @@ def main(argv=None):
         if name in {"queries","discover","acquire","analyze","synthesize"}:
             cmd.add_argument("--execute",action="store_true");cmd.add_argument("--approval",required=True)
             cmd.add_argument("--ledger",required=True);cmd.add_argument("--env-file")
-        if name=="analyze":cmd.add_argument("--allow-partial",action="store_true")
+        if name=="analyze":
+            cmd.add_argument("--allow-partial",action="store_true")
+            cmd.add_argument("--capture-rejected-response",action="store_true",
+                help="Opt in for this execution only: privately retain bounded rejected HTTP bodies outside the repository.")
         if name=="advance":
             cmd.add_argument("--approval-dir");cmd.add_argument("--execute",action="store_true")
             cmd.add_argument("--env-file");cmd.add_argument("--allow-partial",action="store_true")
@@ -130,7 +133,8 @@ def main(argv=None):
                         if command in {"queries","discover","acquire","analyze","synthesize"}:
                             if not args.execute:raise ProcessingError("External execution is disabled. Review the preview and supply separately approved files plus --execute.")
                             if args.env_file:load_environment(args.env_file)
-                            if command=="analyze":pilot.analyze(args.approval,args.ledger,allow_partial=args.allow_partial)
+                            if command=="analyze":pilot.analyze(args.approval,args.ledger,allow_partial=args.allow_partial,
+                                **({"capture_rejected":True} if args.capture_rejected_response else {}))
                             else:getattr(pilot,command)(args.approval,args.ledger)
                         elif command=="advance":
                             if args.env_file and args.execute:load_environment(args.env_file)

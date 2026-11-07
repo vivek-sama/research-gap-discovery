@@ -421,7 +421,8 @@ class Pilot:
         self._stage("extraction","completed" if all(e["status"]=="extracted" for e in results) else "partial",output=results)
         return results
 
-    def analyze(self, approval, ledger, *, allow_partial=False):
+    def analyze(self, approval, ledger, *, allow_partial=False, capture_rejected=False):
+        if type(capture_rejected) is not bool:raise ProcessingError("Diagnostic capture requires an explicit boolean opt-in.")
         preview=self.preview("analysis")
         papers={paper_id(p):p for p in self._papers()}
         if any(p["extraction_status"]!="extracted" for p in preview["inputs"]["papers"]) and not allow_partial:
@@ -433,6 +434,10 @@ class Pilot:
             if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract in STRICT_CONTRACTS),"cache_hit":True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
+        capture=None
+        if capture_rejected:
+            from analysis.rejected_capture import CaptureExecution
+            capture=CaptureExecution(gate.authority.approval['approval_id'])
         key="synthetic-provider-key" if self.mocked else os.environ["GEMINI_API_KEY"]
         self._stage("analysis","running",scope=scope)
         for item in preview["inputs"]["papers"]:
@@ -453,7 +458,8 @@ class Pilot:
             transport=BoundedTransport(self.store,gate,policy,opener=self.opener)
             try:
                 a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract).analyze(
-                    paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial)
+                    paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial,
+                    **({"diagnostic_capture":capture} if capture is not None else {}))
             except KeyboardInterrupt:
                 self._stage("analysis","interrupted",scope=scope,output=results,error="Interrupted. Inspect checkpoints and immutable request receipts before separately authorizing continuation.")
                 raise

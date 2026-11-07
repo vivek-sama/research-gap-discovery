@@ -162,6 +162,7 @@ class PaperAnalyzer:
         self.last_model_provenance = None
         self.last_finish_reason = None
         self.last_quote_recovery = []
+        self._rejected_capture = None
 
     def body(self, payload, schema=None, instruction=None, max_tokens=8192):
         bounded=self.contract_version in STRICT_CONTRACTS
@@ -206,10 +207,15 @@ class PaperAnalyzer:
         return value
 
     def _request_json(self, payload, *, schema=None, instruction=None, max_tokens=8192, validate=validate_response):
+        body=self.body(payload, schema, instruction, max_tokens)
+        if self._rejected_capture is not None:
+            try:self._rejected_capture.request_identity(body)
+            except Exception:pass
+        capture = {"rejected_response":self._rejected_capture} if self._rejected_capture is not None else {}
         response = self.transport.request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self.api_key}, body=self.body(payload, schema, instruction, max_tokens),
-            validator=lambda value: self._parse_json(value, validate))
+            headers={"x-goog-api-key": self.api_key}, body=body,
+            validator=lambda value: self._parse_json(value, validate), **capture)
         value = self._parse_json(response, validate)  # Also validate transports supplied by callers/tests.
         self.last_model_provenance = model_provenance(self.model, response)
         return value
@@ -257,7 +263,8 @@ class PaperAnalyzer:
         return response, audit
 
     def analyze(self, paper, extraction, *, approved=False, free_tier_confirmed=False,
-                submission_authorized=False, allow_partial=False):
+                submission_authorized=False, allow_partial=False, diagnostic_capture=None):
+        self._rejected_capture = None
         ident = paper_id(paper)
         base = {"paper_id": ident, "paper": paper.to_dict(), "model": self.model,
                 "requested_model": self.model,
@@ -288,6 +295,11 @@ class PaperAnalyzer:
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
             version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile,contract_version=self.contract_version)
+            if diagnostic_capture is not None:
+                try:
+                    self._rejected_capture=diagnostic_capture.bind(ident,self.contract_version,extraction,self.model,self.api_key)
+                except Exception:
+                    pass  # Unavailable diagnostics never change research validation.
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
                 return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version in STRICT_CONTRACTS), "cache_hit": True}
@@ -361,8 +373,13 @@ class PaperAnalyzer:
             base["validation_diagnostics"]=getattr(exc,"diagnostics",[])
             base["validation_context"]={"requested_model":self.model,"request_profile":self.request_profile,
                 "analysis_contract":self.contract_version,"provider_finish_reason":self.last_finish_reason}
+            if diagnostic_capture is not None:
+                base["diagnostic_capture"]=(self._rejected_capture.result if self._rejected_capture is not None
+                    else {"status":"not_captured","reason":"diagnostic_context_unavailable"})
             try:
                 return self.store.event("analysis", ident, base)
             except (OSError, sqlite3.Error):
                 base["warnings"].append("Failure history could not be saved because local storage is unavailable. Existing successful records were not replaced.")
                 return base
+        finally:
+            self._rejected_capture = None  # Consent belongs to this invocation, never later analyzer reuse.

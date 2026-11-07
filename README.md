@@ -32,6 +32,11 @@ It supports a separately approved single-paper analysis stage. Select it explici
 historical
 requests, caches and spent allowances remain unchanged. No live test is authorized.
 
+[Opt-in rejected-response diagnostics](docs/rejected-paper-diagnostics.md) can
+preserve exact failed paper-response bytes in bounded, user-private LocalAppData
+storage outside OneDrive. Capture is disabled by default and requires the explicit
+per-execution `--capture-rejected-response` flag; it never authorizes a live call.
+
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
 analyses, V5 synthesis and consolidated reports. With `PYTHONPATH=src`, use
