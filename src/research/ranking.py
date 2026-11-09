@@ -22,7 +22,7 @@ NOVELTY = {"already_addressed": 1, "partially_addressed": 2, "supported_within_s
 ADDRESSED = {"already_addressed", "substantially_addressed", "likely_addressed_fulltext_required"}
 
 
-def score(candidate, verification, store):
+def score(candidate, verification, store, support=None):
     history = store.events("human_review", candidate["candidate_id"])
     review_current = bool(history) and history[-1]["candidate_fingerprint"] == stable_id(candidate)
     decision = history[-1]["decision"] if history and (review_current or history[-1]["decision"] == "rejected") else "pending"
@@ -48,12 +48,12 @@ def score(candidate, verification, store):
                 "research_feasibility": {"value": feasibility, "reason": candidate["feasibility_reason"] + " Availability, recruitment and resource assumptions require confirmation."}},
             "uncertainty": candidate["uncertainty"], "human_review_status": decision, "review_history": history,
             "previous_review_requires_refresh": bool(history) and not review_current,
-            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status not in ADDRESSED,
-            "scores_are_probabilities": False}
+            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status not in ADDRESSED and not (support and support.get("blocked") and decision != "approved"),
+            "scores_are_probabilities": False, **({"statement_support": support} if support else {})}
 
 
-def rank_candidates(candidates, verification, store):
-    result = [score(c, verification.get(c["candidate_id"], {}), store) for c in candidates]
+def rank_candidates(candidates, verification, store, support=None):
+    result = [score(c, verification.get(c["candidate_id"], {}), store, (support or {}).get(c["candidate_id"])) for c in candidates]
     # No weighted aggregate: keep the four dimensions independently visible.
     return sorted(result, key=lambda r: (-int(r["priority_eligible"]), -r["scores"]["academic_importance"]["value"],
                                        -r["scores"]["evidence_strength"]["value"], -r["scores"]["apparent_novelty"]["value"],

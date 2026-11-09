@@ -113,3 +113,31 @@ class NoveltyBenchmarkTests(unittest.TestCase):
 
     def test_unconfirmed_identity_never_substantiates(self):
         self.assertNotEqual(self.by_id["unconfirmed-identity-full-text"]["status"], "substantially_addressed")
+
+
+class SupportBenchmarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from research.quality_benchmark import run_support
+        cls.data = load("support_v1.json")
+        cls.result = run_support()
+        cls.by_id = {c["id"]: c for c in cls.result["cases"]}
+
+    def test_labels_are_declared_as_ai_assigned(self):
+        self.assertFalse(self.data["label_provenance"]["independent_human_ground_truth"])
+
+    def test_every_required_scenario_is_present(self):
+        self.assertEqual(len([c for c in self.data["cases"] if c["id"][:2].isdigit() and int(c["id"][:2]) <= 16]), 16)
+
+    def test_covers_multiple_fields(self):
+        self.assertGreaterEqual(len({c["field"] for c in self.data["cases"]}), 5)
+
+    def test_verifier_error_on_contradiction_does_not_pass(self):
+        self.assertNotEqual(self.by_id["16-verifier-wrongly-supports-contradiction"]["scripted_result"], "SUPPORTED")
+
+    def test_false_alarms_are_measured_rather_than_hidden(self):
+        self.assertTrue(self.by_id["19-control-strong-paraphrase"]["deterministic_high_flags"])
+        self.assertEqual(self.by_id["19-control-strong-paraphrase"]["scripted_result"], "UNCERTAIN")
+
+    def test_backstop_result_is_reported_even_though_it_is_imperfect(self):
+        self.assertIn("problem_cases_marked_supported_by_an_always_support_verifier", self.result["summary"])

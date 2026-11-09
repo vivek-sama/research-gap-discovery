@@ -10,6 +10,7 @@ from processing.records import ProcessingError, now, paper_from_dict, paper_id
 from reporting.excel import export_workbook
 from reporting.html import render_report
 from verification.engine import VERIFICATION_VERSION, verify
+from verification.support import VERSION as SUPPORT_VERSION, summarize_by_owner
 from .ranking import RUBRIC_VERSION, rank_candidates
 
 
@@ -55,6 +56,23 @@ def exploratory_synthesis(result, catalog):
         "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions." if contract is v4 else "V5 citation identity/role checks do not establish academic support; researcher review is pending."]}
 
 
+def separate_statuses(exploratory_result, synthesis, verification, support_by_owner, rankings):
+    """Five different checks, recorded apart so that passing one never implies another."""
+    partial = bool(exploratory_result and exploratory_result.get("execution_mode") == "partial_review")
+    rank = {r["candidate_id"]: r for r in rankings}
+    output = {}
+    for candidate in synthesis["candidates"]:
+        ident, context = candidate["candidate_id"], candidate.get("exploratory_context") or {}
+        support = (support_by_owner or {}).get(ident)
+        output[ident] = {"structural_validation": "portion_passed_local_checks_in_partial_review" if partial else "passed",
+            "citation_validation": context.get("local_citation_status", "not_recorded"),
+            "statement_support_verification": ("checked_by_model_provisional" if support and not support["verifier_unavailable"] else "incomplete_verifier_unavailable" if support else "not_run"),
+            "statement_support_counts": {k: support[k] for k in ("SUPPORTED", "PARTIALLY_SUPPORTED", "UNSUPPORTED", "UNCERTAIN")} if support else None,
+            "novelty_verification": verification.get(ident, {}).get("status", "not_run"),
+            "human_academic_approval": rank[ident]["human_review_status"]}
+    return output
+
+
 def literature_records(discovery, analyses, verification):
     records = {}
     raw = [*discovery.get("papers", []), *discovery.get("background_papers", []), *discovery.get("excluded_candidates", [])]
@@ -77,7 +95,7 @@ def literature_records(discovery, analyses, verification):
 
 def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(), verification_approved=False,
               max_verify=5, synthetic=False, refresh=False, exploratory_result=None, exploratory_catalog=None,
-              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None):
+              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None, statement_support=None):
     started = time.perf_counter()
     if not isinstance(topic, str) or not topic.strip() or not 0 <= max_verify <= 15:
         raise ProcessingError("Provide a topic and a verification limit between zero and fifteen.")
@@ -119,7 +137,8 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                 approved=verification_approved, refresh=refresh)
         else:
             verification[candidate["candidate_id"]] = verify(candidate, store)
-    rankings = rank_candidates(synthesis["candidates"], verification, store)
+    support_by_owner = summarize_by_owner(statement_support) if statement_support else None
+    rankings = rank_candidates(synthesis["candidates"], verification, store, support_by_owner)
     all_analyses = list(analyses)
     known = {a["paper_id"] for a in all_analyses}
     for value in verification.values():
@@ -164,6 +183,11 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
               "verification": verification, "rankings": rankings, "metrics": metrics,
               "warnings": warnings + synthesis["warnings"],
               "method_versions": {"synthesis": SYNTHESIS_VERSION, "verification": VERIFICATION_VERSION, "ranking": RUBRIC_VERSION}}
+    if statement_support or precomputed_verification:
+        result["review_statuses"] = separate_statuses(exploratory_result, synthesis, verification, support_by_owner, rankings)
+    if statement_support:
+        result["statement_support"] = deepcopy(statement_support)
+        result["method_versions"]["statement_support"] = SUPPORT_VERSION
     if exploratory_catalog is not None:
         provenance = execution_provenance or {"source_material": "stored_external_drafts", "synthesis": "saved_V4" if exploratory_result else "not_run", "verification": "compatible_cache_or_not_run"}
         simulated = bool(exploratory_result and exploratory_result["execution_mode"] == "mocked") or provenance.get("verification") == "mocked"

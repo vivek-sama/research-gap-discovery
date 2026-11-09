@@ -11,6 +11,7 @@ loading stay in engine.py. What is added here:
 No status here can state that a question is novel. The strongest favorable
 outcome is "potentially underexplored within the searched literature".
 """
+from copy import deepcopy
 import re
 
 from discovery.models import DiscoveryError, deduplicate
@@ -280,6 +281,17 @@ def apply_interpretations(store, candidate_id, assessments):
         if note:
             item.update(researcher_interpretation=note, relationship=note["relationship"], evidence_tier="researcher_interpretation", evidence_located=True)
     return assessments
+
+
+def with_interpretations(result, store):
+    """Recompute a saved result with any later researcher readings. Needs no model call."""
+    value = deepcopy(result)
+    apply_interpretations(store, value["candidate_id"], value["assessments"])
+    value["status"], value["reason"] = classify(value["assessments"], value["coverage"])
+    if value.get("errors") and value["status"] == "potentially_underexplored":
+        value["status"], value["reason"] = "insufficient_evidence", "Part of the verification failed, so no favorable conclusion can be drawn."
+    value["evidence_tier_counts"] = {tier: sum(a["evidence_tier"] == tier for a in value["assessments"]) for tier in TIERS}
+    return value
 
 
 def record_interpretation(store, candidate_id, paper, relationship, note, reviewer):

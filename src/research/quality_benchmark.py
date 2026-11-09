@@ -13,6 +13,7 @@ from discovery.ranking import AI, STOP, VC, contains, rank
 from discovery.relevance import POSITIVE, RelevanceAssessor, partition
 from processing.records import ProcessingStore, paper_id
 from verification import challenge as chal
+from verification import support as sup
 from verification.engine import assess as legacy_assess, classify_verification
 import re
 import tempfile
@@ -215,11 +216,71 @@ def run_novelty(data=None):
     return output
 
 
+def _support_statement(case):
+    evidence = [{"evidence_id": f"evidence-{i}", "claim_id": f"claim-{i}", "claim_role": e["role"], "paper_id": e["paper"], "paper_title": "SYNTHETIC paper " + e["paper"], "paper_year": 2024,
+                 "page_number": e["page"], "quote": e["quote"], "local_context": None} for i, e in enumerate(case["evidence"])]
+    return sup.make_statement("$.benchmark." + case["id"], case.get("field_name", "established"), case["statement"], case["basis"], None, [e["claim_id"] for e in evidence], evidence)
+
+
+class _ScriptedVerifier:
+    model = SCRIPTED_MODEL
+
+    def __init__(self, case):
+        self.case = case
+
+    def generate(self, prompt_version, instruction, payload, schema, **kw):
+        scripted, item = self.case["scripted"], payload["statements"][0]
+        if scripted.get("unavailable"):
+            from processing.records import ProcessingError
+            raise ProcessingError("Benchmark verifier outage.")
+        if scripted.get("malformed"):
+            return {"judgments": [{"statement_ref": item["statement_ref"], "classification": "SUPPORTED"}]}
+        return {"judgments": [{"statement_ref": item["statement_ref"], "classification": scripted["classification"], "explanation": "Scripted benchmark entry: " + self.case["why"],
+                               "unsupported_elements": scripted.get("unsupported_elements", []), "overgeneralizes": scripted.get("overgeneralizes", False),
+                               "contradicts_evidence": scripted.get("contradicts_evidence", False), "needs_additional_context": scripted.get("needs_additional_context", False),
+                               "evidence_examined": [e["evidence_ref"] for e in item["evidence"]]}]}
+
+
+class _AlwaysSupports:
+    """A worst-case verifier: every statement is approved. It tests the deterministic backstop alone."""
+    model = "stress-always-supported"
+
+    def generate(self, prompt_version, instruction, payload, schema, **kw):
+        return {"judgments": [{"statement_ref": s["statement_ref"], "classification": "SUPPORTED", "explanation": "Stress test.", "unsupported_elements": [], "overgeneralizes": False,
+                               "contradicts_evidence": False, "needs_additional_context": False, "evidence_examined": [e["evidence_ref"] for e in s["evidence"]]} for s in payload["statements"]]}
+
+
+def run_support(data=None):
+    data = data or load("support_v1.json")
+    rows = []
+    for case in data["cases"]:
+        statement = _support_statement(case)
+        flags = [f["check"] for f in sup.deterministic_checks(statement) if f["severity"] == "high"]
+        scripted = sup.check_statements([statement], _ScriptedVerifier(case))["results"][0]
+        stressed = sup.check_statements([statement], _AlwaysSupports())["results"][0]
+        rows.append({"id": case["id"], "field": case["field"], "expected": case["expected"], "scripted_result": scripted["support_classification"], "matched": scripted["support_classification"] == case["expected"],
+                     "disposition": scripted["review_disposition"], "deterministic_high_flags": flags, "always_support_verifier_result": stressed["support_classification"]})
+    # Cases 14 and 15 test a failing verifier; their statements are not themselves faulty.
+    verifier_failures = {c["id"] for c in data["cases"] if c["scripted"].get("malformed") or c["scripted"].get("unavailable")}
+    problems = [r for r in rows if r["expected"] != "SUPPORTED" and r["id"] not in verifier_failures]
+    controls = [r for r in rows if r["expected"] == "SUPPORTED"]
+    def labels(name):
+        return {c: {o: sum(r["expected"] == c and r[name] == o for r in rows) for o in sup.CLASSIFICATIONS} for c in sup.CLASSIFICATIONS}
+    return {"benchmark": data["name"], "label_provenance": data["label_provenance"], "caution": data["scripted_response_notice"], "cases": rows,
+            "summary": {"cases": len(rows), "scripted_verifier_matched_expected": sum(r["matched"] for r in rows), "problem_cases": len(problems), "supported_controls": len(controls),
+                "problem_cases_with_a_deterministic_flag": sum(bool(r["deterministic_high_flags"]) for r in problems),
+                "supported_controls_with_a_deterministic_flag": sum(bool(r["deterministic_high_flags"]) for r in controls),
+                "problem_cases_marked_supported_by_an_always_support_verifier": sum(r["always_support_verifier_result"] == "SUPPORTED" for r in problems),
+                "problem_cases_not_caught_by_deterministic_checks": [r["id"] for r in problems if not r["deterministic_high_flags"]],
+                "verifier_failure_cases_recorded_uncertain": sum(r["scripted_result"] == "UNCERTAIN" for r in rows if r["id"] in verifier_failures),
+                "confusion_with_scripted_verifier": labels("scripted_result")}}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Offline quality benchmarks. No model, search or download calls are made.")
     parser.add_argument("--output", help="Write the JSON result to a new file.")
     args = parser.parse_args(argv)
-    result = {"relevance": run_relevance(), "novelty": run_novelty()}
+    result = {"relevance": run_relevance(), "novelty": run_novelty(), "statement_support": run_support()}
     text = json.dumps(result, indent=2)
     if args.output:
         with Path(args.output).open("x", encoding="utf-8") as handle:

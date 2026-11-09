@@ -24,9 +24,18 @@ VERIFICATION = {"supported_within_searched_literature": "Supported within the se
                 "conflicting_evidence_human_review": "Conflicting evidence: researcher review required",
                 "potentially_underexplored": "Potentially underexplored within the searched literature",
                 "insufficient_evidence": "Insufficient evidence for a conclusion"}
+SUPPORT_LABELS = {"SUPPORTED": "Model found support", "PARTIALLY_SUPPORTED": "Partly supported", "UNSUPPORTED": "Not supported by cited evidence", "UNCERTAIN": "Could not be established"}
+CHECK_LABELS = (("structural_validation", "Structural validation"), ("citation_validation", "Citation validation"), ("statement_support_verification", "Statement support (model check)"),
+                ("novelty_verification", "Literature challenge"), ("human_academic_approval", "Human academic approval"))
 TIER_LABELS = {"metadata_only": "Metadata only", "abstract_level": "Abstract-level evidence", "unconfirmed_document": "Full text with unconfirmed identity",
                "verified_full_text": "Full text read; no passage located",
                "verified_source_passage": "Located passage in identity-verified full text", "researcher_interpretation": "Researcher interpretation"}
+
+
+def _support_row(row):
+    return {"text": row["statement_text"], "classification": SUPPORT_LABELS[row["support_classification"]], "verifier_reported": row["verifier_reported_classification"],
+            "disposition": row["review_disposition"], "explanation": row["explanation"], "unsupported_elements": row["unsupported_elements"],
+            "disagreements": [d["kind"] for d in row["disagreements"]], "checks": [f["check"] for f in row["deterministic_flags"]], "model": row["reviewer_model"]}
 
 
 def _evidence(values):
@@ -145,6 +154,9 @@ def report_document(run, *, topic=None):
     findings = [e for e in entries if e["role"] == "main_findings"]
     approved_q = sum(q["approved"] for q in questions)
     ranking = {r["candidate_id"]: r for r in run.get("rankings", [])}
+    support_rows = {}
+    for row in (run.get("statement_support") or {}).get("results", []):
+        support_rows.setdefault(row["owner_id"], []).append(row)
     opportunities = []
     all_candidates = run.get("synthesis", {}).get("candidates", [])
     if run.get("execution_provenance"):
@@ -173,6 +185,8 @@ def report_document(run, *, topic=None):
             "verification_execution": verification.get("execution_mode", "saved_record"),
             "verification_reason": verification.get("reason", "Not executed"),
             **({"listed_as_priority": rank.get("priority_eligible", False)} if verification.get("query_plan") else {}),
+            **({"separate_checks": run["review_statuses"][c["candidate_id"]]} if c["candidate_id"] in run.get("review_statuses", {}) else {}),
+            **({"statement_support": [_support_row(r) for r in support_rows.get(c["candidate_id"], [])]} if run.get("statement_support") else {}),
             **({"challenge": {"facets": verification["query_plan"].get("facets_covered", []), "independence": verification["query_plan"].get("independence", {}),
                 "tiers": verification.get("evidence_tier_counts", {}), "novelty_statement": verification.get("novelty_statement"), "date_constraint": verification.get("coverage", {}).get("date_constraint")}} if verification.get("query_plan") else {})})
     external_count = sum(bool(b.get("provenance")) for b in bundles.values())
@@ -228,6 +242,13 @@ def report_document(run, *, topic=None):
             "discovery_counts":discovery.get("counts"),"selected_paper_ids":run["pilot"]["selected"],
             "selection_reason":run["pilot"]["selection_reason"],"request_profile":run["pilot"]["request_profile"],
             "citation_status":run["synthesis"]["status"],"review":"Academic interpretation and literature verification pending"}
+    if run.get("statement_support"):
+        document["statement_support_summary"] = {"counts": run["statement_support"]["counts"], "status": run["statement_support"]["status"], "notice": run["statement_support"]["notice"]}
+        document["unowned_statement_support"] = [_support_row(r) for r in support_rows.get(None, [])]
+    if run.get("statement_support") or run.get("review_statuses"):
+        document["report_reading_guide"] = ["Source findings are interpretations tied to located quotations and physical pages.", "Cross-paper relationships are model interpretations of those sources.",
+            "Research questions are proposals, not established gaps.", "Literature challenges are bounded searches and never show that a question is new.",
+            "Statement support is a provisional model check and is not scholarly verification.", "Uncertain and partly supported items need a researcher's reading.", "Human academic approval is recorded separately and is pending unless shown."]
     document["history_group"] = stable_id(kind, sorted(papers))
     document["content_signature"] = stable_id(document["counts"], coverage, entries, opportunities)
     return document
@@ -240,6 +261,13 @@ def _citation(entry):
 
 def _passages(values):
     return "".join(f'<blockquote>{h(e["quote"])}<footer>{"Physical PDF page " + h(e["page_number"]) if e["page_number"] is not None else "Abstract or metadata; no PDF page"} - {h(e["location_status"])}</footer></blockquote>' for e in values)
+
+
+def _support_html(rows):
+    return ''.join(f'<div class="report-card"><p><span class="badge provisional">{h(r["classification"])}</span> {h(r["disposition"].replace("_", " "))}</p><p>{h(r["text"])}</p><p class="muted">{h(r["explanation"])}</p>'
+                   + (f'<p class="muted">Not established: {h(", ".join(r["unsupported_elements"]))}</p>' if r["unsupported_elements"] else '')
+                   + (f'<p class="muted">Automatic checks raised: {h(", ".join(r["checks"]))}</p>' if r["checks"] else '')
+                   + (f'<p class="muted">The verifier reported {h(r["verifier_reported"])}; recorded disagreement: {h(", ".join(r["disagreements"]))}</p>' if r["disagreements"] else '') + '</div>' for r in rows)
 
 
 def _opportunity_details(opportunity):
@@ -258,6 +286,11 @@ def _opportunity_details(opportunity):
     output += '<h4>Independent literature verification</h4><p>' + h(opportunity.get("verification_reason", "Not executed")) + '</p>'
     if opportunity.get("verification_execution") == "mocked":
         output += '<p class="badge provisional">SIMULATED search results and model assessments; not real verification.</p>'
+    checks = opportunity.get("separate_checks")
+    if checks:
+        output += '<h4>Separate checks</h4><p class="muted">Each is a different check. Passing one does not imply another.</p><dl class="audit-fields">' + ''.join('<dt>' + h(label) + '</dt><dd>' + h(str(checks.get(key)).replace("_", " ")) + '</dd>' for key, label in CHECK_LABELS) + '</dl>'
+    if opportunity.get("statement_support") is not None:
+        output += '<h4>Statement support (provisional model check)</h4>' + (_support_html(opportunity["statement_support"]) or '<p>No statements were checked.</p>')
     challenge = opportunity.get("challenge")
     if challenge:
         if not opportunity.get("listed_as_priority"):
@@ -310,6 +343,11 @@ def standalone_html(document):
     recovery = _recovery_sections(d)
     if d.get("partial_review"):
         recovery += '<section><h2>Partial citation review — not validated synthesis</h2><p>The original response remains quarantined. Only independently checked portions are displayed as provisional questions; academic interpretation remains unreviewed.</p><details><summary>Partial citation diagnostics</summary><pre>' + h(json.dumps(d["partial_review"],ensure_ascii=False,indent=2)) + '</pre></details></section>'
+    if d.get("statement_support_summary"):
+        s = d["statement_support_summary"]
+        recovery += '<section><h2>Statement support overview</h2><p>' + h(s["notice"]) + '</p><p>' + h(", ".join(f"{k.replace(chr(95), chr(32)).title()}: {v}" for k, v in s["counts"].items())) + '</p>' + (('<h3>Cross-paper relationship statements</h3>' + _support_html(d["unowned_statement_support"])) if d.get("unowned_statement_support") else '') + '</section>'
+    if d.get("report_reading_guide"):
+        recovery += '<section><h2>How to read these results</h2><ul>' + ''.join('<li>' + h(t) + '</li>' for t in d["report_reading_guide"]) + '</ul></section>'
     if d.get("pilot_methodology"):
         recovery += '<section><h2>Independent discovery and selection methodology</h2><p>Metadata is not full-text evidence. Only explicitly selected, acquired and analyzed papers support the cross-paper interpretations.</p><dl>' + ''.join('<dt>'+h(row["label"])+'</dt><dd>'+h(row["value"])+'</dd>' for row in _fields(d["pilot_methodology"])) + '</dl></section>'
     count = d["counts"]

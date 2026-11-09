@@ -23,6 +23,7 @@ from research.model import JSONModel
 from research.pilot_control import MODEL, BoundedTransport, OperationSource
 from research.synthesis_quarantine import signature
 from verification import challenge as chal
+from verification import support as sup
 
 RELEVANCE_BATCH = 15
 SEARCH_RESULT_LIMIT = 10
@@ -33,10 +34,10 @@ FINISHED = {"completed", "partial"}
 def normalize_options(value):
     """Validate researcher-chosen stage settings. Nothing here grants any request."""
     value = dict(value or {})
-    allowed = {"relevance", "constraints", "verification", "fulltext_followup", "date_constraint", "max_candidates", "max_queries", "max_studies", "max_followups"}
+    allowed = {"relevance", "constraints", "verification", "support", "fulltext_followup", "date_constraint", "max_candidates", "max_queries", "max_studies", "max_followups"}
     if set(value) - allowed:
         raise ProcessingError("Unknown evidence-stage option.")
-    if any(not isinstance(value.get(k, False), bool) for k in ("relevance", "verification", "fulltext_followup")):
+    if any(not isinstance(value.get(k, False), bool) for k in ("relevance", "verification", "support", "fulltext_followup")):
         raise ProcessingError("Evidence stages are enabled with explicit true/false values.")
     bounds = {"max_candidates": (1, 5, 3), "max_queries": (3, 9, 6), "max_studies": (1, 12, 8), "max_followups": (1, 5, 3)}
     numbers = {}
@@ -50,7 +51,7 @@ def normalize_options(value):
             or any(not isinstance(c, str) or not 1 <= len(c.strip()) <= 300 for c in constraints)):
         raise ProcessingError("Provide at most ten research constraints of up to 300 characters.")
     return {"relevance": value.get("relevance", False), "constraints": [c.strip() for c in constraints],
-            "verification": value.get("verification", False), "fulltext_followup": value.get("fulltext_followup", False),
+            "verification": value.get("verification", False), "support": value.get("support", False), "fulltext_followup": value.get("fulltext_followup", False),
             "date_constraint": chal.normalize_dates(value.get("date_constraint")), **numbers}
 
 
@@ -62,7 +63,7 @@ class _Named:
 class EvidenceStages:
     """Mixed into Pilot; uses its record, stage, gate and preview machinery."""
 
-    EVIDENCE_STAGES = ("relevance", "verification_queries", "verification_search", "verification_assessment", "verification_fulltext")
+    EVIDENCE_STAGES = ("relevance", "verification_queries", "verification_search", "verification_assessment", "verification_fulltext", "support_check")
 
     def evidence_options(self):
         return self.record().get("evidence_options") or {}
@@ -129,6 +130,8 @@ class EvidenceStages:
             return self._assessment_preview()
         if stage == "verification_fulltext":
             return self._fulltext_preview()
+        if stage == "support_check":
+            return self._support_preview()
         raise ProcessingError("Unknown evidence stage.")
 
     # --- Relevance -------------------------------------------------------
@@ -323,7 +326,15 @@ class EvidenceStages:
     def _challenge_results(self):
         if not self.evidence_options().get("verification"):
             return None
-        return self._stage_output("verification_assessment", required=False)
+        output = self._stage_output("verification_assessment", required=False)
+        return {cid: chal.with_interpretations(result, self.store) for cid, result in output.items()} if output else None
+
+    def record_challenge_reading(self, candidate_id, paper, relationship, note, reviewer):
+        """A researcher's own reading of a study. It needs no model call and overrides none silently."""
+        results = self._stage_output("verification_assessment")
+        if candidate_id not in results or paper not in {a["paper_id"] for a in results[candidate_id]["assessments"]}:
+            raise ProcessingError("Record a reading only for a study that was assessed for this question.")
+        return chal.record_interpretation(self.store, candidate_id, paper, relationship, note, reviewer)
 
     def prepare_fulltext_followup(self):
         """Freeze the follow-up list offline, so approval covers one exact set of sources."""
@@ -419,6 +430,10 @@ class EvidenceStages:
     def _advance_evidence(self, wait, permitted, approvals):
         """Pause at each separately approved evidence stage before the final report."""
         options = self.evidence_options()
+        if options.get("support") and self._stage_status("support_check") not in FINISHED:
+            if not permitted("support_check"):
+                return wait("support_check", "requires_approval", self.preview("support_check"))
+            self.check_statements(*approvals["support_check"])
         if not options.get("verification"):
             return None
         for stage, method in (("verification_queries", self.plan_challenges), ("verification_search", self.search_challenges)):
@@ -458,8 +473,42 @@ class EvidenceStages:
         return None
 
     def _report_scope_extras(self):
-        challenges = self._challenge_results()
-        return [signature(challenges)] if challenges else []
+        extras = [value for value in (self._challenge_results(), self._support_report()) if value]
+        return [signature(value) for value in extras]
+
+    # --- Statement support ------------------------------------------------
+
+    def _support_statements(self):
+        if not self.evidence_options().get("support"):
+            raise ProcessingError("Statement support checking is not enabled for this pilot.")
+        result = self._synthesis_packet()["model_result"]
+        return sup.statements_from_synthesis(result["synthesis"], result["source_catalog"], self.store)
+
+    def _support_preview(self):
+        statements = self._support_statements()
+        batches = sup.batches(statements)
+        calls = [(sup.support_request(batch), {"max_output_tokens": 8192}) for batch in batches]
+        return {"statements": len(statements), "model": MODEL, "evidence_passages_shared": sum(len(s["evidence"]) for s in statements), **self._exact_requests(calls)}, len(calls)
+
+    def check_statements(self, approval, ledger):
+        """Ask a separate invocation whether cited evidence supports each statement."""
+        finished = self.record()["stages"].get("support_check", {})
+        if finished.get("status") == "completed":
+            return finished["output"]
+
+        def runner(model):
+            statements = self._support_statements()
+            report = sup.check_statements(statements, model)
+            if not sup.preserved(report, statements):
+                raise ProcessingError("Statement support results no longer match the checked statements.")
+            complete = report["status"] == "complete"
+            return ("completed" if complete else "partial"), report, (None if complete else {"message": "Some statements could not be checked and stay uncertain."})
+        return self._run_model_stage("support_check", approval, ledger, runner)
+
+    def _support_report(self):
+        if not self.evidence_options().get("support"):
+            return None
+        return self._stage_output("support_check", required=False)
 
     def _evidence_summary(self):
         options = self.evidence_options()

@@ -580,7 +580,7 @@ class Pilot(EvidenceStages):
             challenges=self._challenge_results()
             run=build_run(r["topic"],self.store,source["analyses"],discovery=discovery,
                 exploratory_catalog=source["catalog"],exploratory_result=packet["model_result"],synthetic=r["synthetic"],max_verify=0,
-                precomputed_verification=challenges,
+                precomputed_verification=challenges,statement_support=self._support_report(),
                 execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5",
                     "verification":("mocked" if r["synthetic"] else "challenge_stage") if challenges else "not_run"})
             from analysis.review import prepare_review

@@ -15,7 +15,7 @@ from analysis.schema import CONTRACTS, LEGACY_CONTRACT
 
 ROOT=Path(__file__).resolve().parents[2]
 GATED={"assess-relevance":"assess_relevance","plan-challenges":"plan_challenges","search-challenges":"search_challenges",
-    "assess-challenges":"assess_challenges","acquire-challenge-fulltext":"acquire_challenge_fulltext"}
+    "assess-challenges":"assess_challenges","acquire-challenge-fulltext":"acquire_challenge_fulltext","check-statements":"check_statements"}
 
 
 def main(argv=None):
@@ -30,7 +30,7 @@ def main(argv=None):
     prepare.add_argument("--expansion-seeds",type=int,default=0);prepare.add_argument("--segment-chars",type=int,default=48000)
     prepare.add_argument("--assess-relevance",action="store_true",help="Opt in: require a separately approved model relevance stage before researcher selection.")
     prepare.add_argument("--constraint",action="append",default=[],help="Optional research constraint given to the relevance stage.")
-    for name in (*GATED,"configure-evidence","status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
+    for name in (*GATED,"configure-evidence","record-reading","prepare-fulltext-followup","status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
         if name in {"preview","analyze","recover","advance","synthesize","report"}:
             cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
@@ -56,6 +56,9 @@ def main(argv=None):
             cmd.add_argument("--paper-id",required=True);cmd.add_argument("--file",required=True)
             cmd.add_argument("--confirm-revision",action="store_true")
         if name=="preview":cmd.add_argument("--stage",choices=["queries","discovery","pdfs","analysis","synthesis",*Pilot.EVIDENCE_STAGES],required=True)
+        if name=="record-reading":
+            cmd.add_argument("--candidate-id",required=True);cmd.add_argument("--paper-id",required=True)
+            cmd.add_argument("--relationship",required=True);cmd.add_argument("--note",required=True);cmd.add_argument("--reviewer",required=True)
         if name=="configure-evidence":
             cmd.add_argument("--options",required=True,help="JSON file of evidence-stage options. Enabling a stage authorizes no request.")
         if name=="select":
@@ -149,6 +152,8 @@ def main(argv=None):
                             approvals={s:(Path(args.approval_dir)/s/"approval.json",Path(args.approval_dir)/s/"allowance.json") for s in ("queries","discovery","pdfs","analysis","synthesis",*Pilot.EVIDENCE_STAGES)} if args.approval_dir else {}
                             pilot.advance(approvals,execute=args.execute,allow_partial=args.allow_partial)
                         elif command=="configure-evidence":pilot.configure_evidence(**read_json(args.options))
+                        elif command=="prepare-fulltext-followup":pilot.prepare_fulltext_followup()
+                        elif command=="record-reading":pilot.record_challenge_reading(args.candidate_id,args.paper_id,args.relationship,args.note,args.reviewer)
                         elif command=="select":pilot.select(args.paper_id,args.reason)
                         elif command=="permit-pdf":pilot.permit_pdf(args.paper_id,args.url,confirm_identity=args.confirm_identity,confirm_permitted=args.confirm_permitted)
                         elif command=="import-pdf":pilot.import_pdf(args.paper_id,args.file,confirm_identity=args.confirm_identity,confirm_permitted=args.confirm_permitted)

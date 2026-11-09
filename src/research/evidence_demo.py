@@ -18,7 +18,7 @@ OLDER_QUOTE = "soil moisture sensors generalized to independent field plots"
 OLDER_PAGE_SENTENCE = "The controlled trial showed soil sensor readings generalized across independent plots."
 OLDER_DOI = "10.9999/synthetic-older-soil"
 OLDER_AUTHOR = "Synthetic Older Author"
-ALL_STAGES = {"relevance": True, "verification": True, "date_constraint": None, "max_candidates": 3}
+ALL_STAGES = {"relevance": True, "verification": True, "support": True, "date_constraint": None, "max_candidates": 3}
 
 
 def older_row():
@@ -41,6 +41,7 @@ class EvidenceProviders(FakeProviders):
         super().__init__(**kw)
         self.evidence_requests, self.challenge_searches = [], []
         self.fail_assessment = False
+        self.fail_support = False
 
     def relevance(self, payload):
         rows = []
@@ -68,13 +69,30 @@ class EvidenceProviders(FakeProviders):
                 rows.append({**base, "relationship": "related", "same_outcome": "no", "evidence": [{"quote": " ".join(words[:5]) or "none", "page_number": 0}]})
         return {"assessments": rows}
 
+    def statement_judgments(self, payload):
+        rows = []
+        for entry in payload["statements"]:
+            refs = [e["evidence_ref"] for e in entry["evidence"]]
+            classification = self.support_answer(entry)
+            rows.append({"statement_ref": entry["statement_ref"], "classification": classification, "explanation": "SYNTHETIC mocked verifier judgment.", "unsupported_elements": [],
+                         "overgeneralizes": False, "contradicts_evidence": False, "needs_additional_context": False, "evidence_examined": refs})
+        return {"judgments": rows}
+
+    def support_answer(self, entry):
+        return "UNSUPPORTED" if "proposed cross-study comparison" in entry["statement"] else "SUPPORTED"
+
     def __call__(self, request, **kw):
         url = urlsplit(request.full_url)
         if url.hostname == "generativelanguage.googleapis.com":
             body = json.loads(request.data)
             payload = json.loads(body["contents"][0]["parts"][0]["text"])
             value = None
-            if "papers" in payload and "topic" in payload:
+            if "statements" in payload:
+                if self.fail_support:
+                    from urllib.error import HTTPError
+                    raise HTTPError(request.full_url, 503, "synthetic failure", {}, None)
+                value = self.statement_judgments(payload)
+            elif "papers" in payload and "topic" in payload:
                 value = self.relevance(payload)
             elif "maximum_queries" in payload:
                 value = self.challenge_queries(payload)
@@ -134,3 +152,40 @@ def _connection(content):
         def close(self):
             pass
     return Connection
+
+
+def run_demo(output_root):
+    """Topic to report using production stages. Every provider reply here is canned."""
+    folder = Path(output_root) / ("evidence-demo-" + uuid4().hex[:12])
+    folder.mkdir(parents=True, exist_ok=False)
+    store = ProcessingStore(folder / "data/discovery.sqlite3", folder / "data")
+    fake = EvidenceProviders()
+    pilot = analyzed_pilot(store, folder, fake, options={**ALL_STAGES, "fulltext_followup": False})
+    approval = lambda stage: synthetic_approval(pilot, stage, folder)
+    relevance = pilot.record()["stages"]["relevance"]["output"]
+    pilot.check_statements(*approval("support_check"))
+    pilot.plan_challenges(*approval("verification_queries"))
+    pilot.search_challenges(*approval("verification_search"))
+    results = pilot.assess_challenges(*approval("verification_assessment"))
+    files = pilot.report()
+    support = pilot.record()["stages"]["support_check"]["output"]
+    summary = {"notice": "SYNTHETIC SOFTWARE DEMONSTRATION. Every provider response is canned. Nothing here is an academic finding.",
+               "topic": pilot.record()["topic"], "external_requests": 0,
+               "candidate_papers": {"relevant": len(relevance["papers"]), "needs_researcher_review": len(relevance["needs_relevance_review"]), "excluded": len(relevance["excluded"])},
+               "researcher_selection_required_and_recorded": pilot.record()["selection_reason"],
+               "literature_challenges": {cid: {"question": r["question"], "status": r["status"], "evidence_tiers": {k: v for k, v in r["evidence_tier_counts"].items() if v}, "oldest_study_found": r["coverage"]["earliest_year"]} for cid, r in results.items()},
+               "statement_support_counts": support["counts"], "human_academic_approval": "pending", "report_files": files}
+    (folder / "demo-summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Offline, fully mocked demonstration of relevance, literature challenge and statement support.")
+    parser.add_argument("--output-root", required=True, help="A new folder is created inside this directory. Never point it at real pilot data.")
+    args = parser.parse_args(argv)
+    print(json.dumps(run_demo(Path(args.output_root)), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

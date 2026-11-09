@@ -358,3 +358,20 @@ class RankingIntegrationTests(unittest.TestCase):
     def test_no_verification_outcome_implies_human_approval(self):
         for status in chal.STATUSES:
             self.assertEqual(self.result(status)["human_review_status"], "pending")
+
+
+class SavedResultTests(RunTests):
+    def test_later_researcher_reading_needs_no_model_call_and_preserves_the_original(self):
+        model = self.model(plan_response(), {"assessments": [raw()]})
+        saved = chal.run_challenge(candidate(), self.store, [FixtureSource([study()])], model, approved=True)
+        chal.record_interpretation(self.store, candidate()["candidate_id"], saved["assessments"][0]["paper_id"], "partial_answer", "SYNTHETIC note.", "SYNTHETIC reviewer")
+        updated = chal.with_interpretations(saved, self.store)
+        self.assertEqual(model.generate.call_count, 2)
+        self.assertEqual(updated["status"], "partially_addressed")
+        self.assertEqual(saved["status"], "likely_addressed_fulltext_required")
+        self.assertEqual(updated["assessments"][0]["model_relationship"], "direct_answer")
+
+    def test_modules_are_free_of_field_specific_vocabulary(self):
+        source = Path(chal.__file__).read_text(encoding="utf-8").casefold()
+        for term in ("venture", "startup", "investor", "founder", "radiology", "bankrupt"):
+            self.assertNotIn(term, source, term)
