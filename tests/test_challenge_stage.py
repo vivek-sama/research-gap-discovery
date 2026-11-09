@@ -15,7 +15,7 @@ from research.pilot_demo import FakeProviders, TOPIC, synthetic_approval
 
 
 class Base(unittest.TestCase):
-    OPTIONS = dict(ALL_STAGES)
+    OPTIONS = {**ALL_STAGES, "support": False}
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(temp.cleanup); self.root = Path(temp.name)
@@ -151,7 +151,7 @@ class StageTests(Base):
 
 
 class FullTextFollowupTests(Base):
-    OPTIONS = {**ALL_STAGES, "fulltext_followup": True, "max_followups": 1}
+    OPTIONS = {**ALL_STAGES, "support": False, "fulltext_followup": True, "max_followups": 1}
 
     def prepared(self):
         self.assessed()

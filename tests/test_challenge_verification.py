@@ -375,3 +375,10 @@ class SavedResultTests(RunTests):
         source = Path(chal.__file__).read_text(encoding="utf-8").casefold()
         for term in ("venture", "startup", "investor", "founder", "radiology", "bankrupt"):
             self.assertNotIn(term, source, term)
+
+    def test_recomputing_a_saved_result_cannot_turn_a_malformed_run_favorable(self):
+        papers = [study(f"SYNTHETIC {i}", doi=f"10.9999/z{i}") for i in range(4)]
+        response = {"assessments": [raw(f"S{i}", "related") for i in (1, 2, 3)] + [{"ref": "S4"}]}
+        saved = chal.run_challenge(candidate(), self.store, [FixtureSource(papers)], self.model(plan_response(), response), approved=True)
+        self.assertEqual(saved["status"], "insufficient_evidence")
+        self.assertEqual(chal.with_interpretations(saved, self.store)["status"], "insufficient_evidence")

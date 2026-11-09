@@ -287,7 +287,7 @@ def with_interpretations(result, store):
     """Recompute a saved result with any later researcher readings. Needs no model call."""
     value = deepcopy(result)
     apply_interpretations(store, value["candidate_id"], value["assessments"])
-    value["status"], value["reason"] = classify(value["assessments"], value["coverage"])
+    value["status"], value["reason"] = classify(value["assessments"], value["coverage"], malformed=value["coverage"].get("malformed_assessments", 0))
     if value.get("errors") and value["status"] == "potentially_underexplored":
         value["status"], value["reason"] = "insufficient_evidence", "Part of the verification failed, so no favorable conclusion can be drawn."
     value["evidence_tier_counts"] = {tier: sum(a["evidence_tier"] == tier for a in value["assessments"]) for tier in TIERS}
@@ -328,7 +328,7 @@ def classify(assessments, coverage, *, malformed=0):
 
 
 def finalize(candidate, plan, search, sources, assessments, *, model=None, errors=(), malformed=0):
-    coverage = {**search["coverage"], "assessed_studies": len(assessments), "selected_for_assessment": len(sources),
+    coverage = {**search["coverage"], "assessed_studies": len(assessments), "selected_for_assessment": len(sources), "malformed_assessments": malformed,
                 "unassessed_paper_ids": [s["paper_id"] for s in sources if s["paper_id"] not in {a["paper_id"] for a in assessments}],
                 "not_selected_for_assessment": max(0, search["coverage"].get("unique_papers", 0) - len(sources))}
     status, reason = classify(assessments, coverage, malformed=malformed)
