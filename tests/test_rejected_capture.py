@@ -77,6 +77,14 @@ class CaptureStoreTests(unittest.TestCase):
         self.assertEqual(self.save()['status'],'capacity_reached')
         self.assertEqual(snapshot,{p.name:p.read_bytes() for p in self.store.directory.glob('failure-*.json')})
 
+    def test_increased_capacity_ceiling_is_twenty_and_refuses_twenty_first(self):
+        self.assertEqual(MAX_FAILURES, 20)
+        first=[self.save() for _ in range(MAX_FAILURES)]
+        self.assertTrue(all(r['status']=='saved' for r in first))
+        self.assertEqual(len(list(self.store.directory.glob('failure-*.json'))), 20)
+        self.assertEqual(self.save()['status'],'capacity_reached')
+        self.assertEqual(len(list(self.store.directory.glob('failure-*.json'))), 20)
+
     def test_seven_day_expiration_removes_only_owned_expired_artifacts(self):
         first=self.save();foreign=self.store.directory/'unrelated.json';foreign.write_text('preserve')
         self.clock[0]+=RETENTION_SECONDS-1;self.assertEqual(self.store.cleanup(),0)

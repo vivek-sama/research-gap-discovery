@@ -48,13 +48,19 @@ def openalex_paper(row):
         if isinstance(v.get("author"), dict)
     )
     ref_works = [str(w) for w in row.get("referenced_works") or [] if w]
+    has_content = row.get("has_content") if isinstance(row.get("has_content"), dict) else {}
+    content_urls = row.get("content_urls") if isinstance(row.get("content_urls"), dict) else {}
+    content_pdf = web_url(content_urls.get("pdf")) or (f"https://content.openalex.org/works/{ident}.pdf" if (has_content.get("pdf") and ident) else None)
+    all_pdf_urls = [web_url(v.get("pdf_url")) for v in locations]
+    if content_pdf:
+        all_pdf_urls.append(content_pdf)
     return Paper(
         title=title, year=row.get("publication_year"),
         authors=authors,
         abstract=abstract_from_index(row.get("abstract_inverted_index")), doi=doi,
         source_ids={"openalex": ident} if ident else {},
         source_urls=unique([web_url(row.get("id")), *[web_url(v.get("landing_page_url")) for v in locations]]),
-        pdf_urls=unique(web_url(v.get("pdf_url")) for v in locations), venues=venues,
+        pdf_urls=unique(all_pdf_urls), venues=venues,
         publication_status=status or ["unknown"], referenced_ids=ref_works,
     )
 
@@ -87,6 +93,45 @@ def semantic_paper(row):
         pdf_urls=pdf_urls,
         venues=[venue] if venue else [],
         publication_status=["preprint_or_working_paper"] if preprint else ["publication_type:" + str(t) for t in types] or ["unknown"],
+    )
+
+
+def unpaywall_paper(row):
+    if not isinstance(row, dict):
+        raise ValueError("Row is not a dictionary")
+    doi = normalize_doi(row.get("doi"))
+    raw_title = row.get("title")
+    title = str(raw_title).strip() if raw_title else ""
+    year = row.get("year")
+    if not isinstance(year, int):
+        pub_date = row.get("published_date") or ""
+        if isinstance(pub_date, str) and len(pub_date) >= 4 and pub_date[:4].isdecimal():
+            year = int(pub_date[:4])
+        else:
+            year = None
+    locations = list(row.get("oa_locations") or [])
+    best = row.get("best_oa_location")
+    if isinstance(best, dict) and best not in locations:
+        locations.insert(0, best)
+    locations = [v for v in locations if isinstance(v, dict)]
+    pdf_urls = unique(web_url(v.get("url_for_pdf")) for v in locations)
+    source_urls = unique([web_url(v.get("url")) for v in locations if v.get("url")])
+    if doi:
+        source_urls.append("https://doi.org/" + doi)
+    venues = unique([row.get("journal_name")] if row.get("journal_name") else [])
+    for loc in locations:
+        endpoint = loc.get("repository_institution")
+        if endpoint:
+            venues.append(endpoint)
+    is_oa = bool(row.get("is_oa"))
+    status = ["open_access"] if is_oa else ["closed_access"]
+    return Paper(
+        title=title, year=year, authors=[], abstract=None, doi=doi,
+        source_ids={"unpaywall": doi} if doi else {},
+        source_urls=unique(source_urls),
+        pdf_urls=pdf_urls,
+        venues=venues,
+        publication_status=status,
     )
 
 
@@ -175,6 +220,21 @@ class OpenAlex(Source):
         return self.fetch({"filter": self.years + "," + relation},
                           {"kind": direction, "seed_id": ident, "round": 1})
 
+    def work(self, work_id_or_doi):
+        raw = str(work_id_or_doi).strip()
+        doi = normalize_doi(raw)
+        target = f"https://doi.org/{doi}" if doi else raw.rstrip("/").rsplit("/", 1)[-1]
+        payload = self.transport.request(
+            f"https://api.openalex.org/works/{quote(target, safe=':')}",
+            headers={"Authorization": "Bearer " + self.api_key} if self.api_key else {}
+        )
+        if not isinstance(payload, dict):
+            raise DiscoveryError("openalex: invalid work response.")
+        paper = openalex_paper(payload)
+        paper.provenance.append({"source": self.name, "kind": "work_lookup", "target": target})
+        self.log.append({"source": self.name, "kind": "work_lookup", "target": target, "received": 1, "parsed": 1})
+        return paper, payload
+
 
 class SemanticScholar(Source):
     name = "semantic_scholar"
@@ -197,4 +257,46 @@ class SemanticScholar(Source):
         return self.fetch(f"/{quote(ident, safe=':')}/{direction}", {"limit": self.limit},
                           {"kind": direction, "seed_id": ident, "round": 1},
                           "citingPaper" if direction == "citations" else "citedPaper")
+
+    def paper(self, paper_id_or_doi):
+        raw = str(paper_id_or_doi).strip()
+        doi = normalize_doi(raw)
+        ident = f"DOI:{doi}" if doi else raw
+        payload = self.transport.request(
+            f"{self.BASE}/{quote(ident, safe=':')}",
+            params={"fields": self.FIELDS},
+            headers={"x-api-key": self.api_key} if self.api_key else {}
+        )
+        if not isinstance(payload, dict):
+            raise DiscoveryError("semantic_scholar: invalid paper response.")
+        paper = semantic_paper(payload)
+        paper.provenance.append({"source": self.name, "kind": "paper_lookup", "ident": ident})
+        self.log.append({"source": self.name, "kind": "paper_lookup", "ident": ident, "received": 1, "parsed": 1})
+        return paper, payload
+
+
+class Unpaywall(Source):
+    name = "unpaywall"
+    BASE = "https://api.unpaywall.org/v2"
+
+    def __init__(self, transport, email=None, **kw):
+        super().__init__(transport, **kw)
+        import os
+        self.email = email or os.getenv("UNPAYWALL_EMAIL", "research-gap-discovery@users.noreply.github.com")
+
+    def paper(self, doi):
+        clean = normalize_doi(doi)
+        if not clean:
+            raise DiscoveryError("unpaywall: valid DOI required.")
+        payload = self.transport.request(
+            f"{self.BASE}/{quote(clean, safe='')}",
+            params={"email": self.email}
+        )
+        if not isinstance(payload, dict):
+            raise DiscoveryError("unpaywall: invalid response schema.")
+        paper = unpaywall_paper(payload)
+        paper.provenance.append({"source": self.name, "kind": "doi_lookup", "doi": clean})
+        self.log.append({"source": self.name, "kind": "doi_lookup", "doi": clean, "is_oa": payload.get("is_oa")})
+        return paper, payload
+
 

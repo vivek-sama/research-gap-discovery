@@ -15,7 +15,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
-from discovery.clients import openalex_paper, semantic_paper
+from discovery.clients import openalex_paper, semantic_paper, unpaywall_paper
 from discovery.models import normalize_doi, normalized_title
 from processing.acquisition import validate_pdf
 from processing.records import ProcessingError, digest, paper_from_dict, paper_id
@@ -117,12 +117,21 @@ class SourceResolver:
             rows=[]
             for name in ("results","data"):
                 if isinstance(response.get(name),list):rows.extend(response[name])
+            if not rows and any(k in response for k in ("display_name", "oa_locations", "paperId")):
+                rows.append(response)
             for raw in rows:
                 if not isinstance(raw,dict):continue
                 raw = raw.get("citingPaper",raw.get("citedPaper",raw))
                 try:
-                    provider = "openalex" if "display_name" in raw else "semantic_scholar"
-                    parsed = openalex_paper(raw) if provider=="openalex" else semantic_paper(raw)
+                    if "oa_locations" in raw:
+                        provider = "unpaywall"
+                        parsed = unpaywall_paper(raw)
+                    elif "display_name" in raw:
+                        provider = "openalex"
+                        parsed = openalex_paper(raw)
+                    else:
+                        provider = "semantic_scholar"
+                        parsed = semantic_paper(raw)
                     if not same_publication(paper,parsed):continue
                 except (ValueError,TypeError,KeyError,AttributeError):continue
                 if provider=="openalex":
@@ -133,6 +142,25 @@ class SourceResolver:
                         if location.get("pdf_url"):
                             add(location["pdf_url"],provider,kind,"provider_reported_open_access" if location.get("is_oa") else "availability_unverified",
                                 location.get("version"),provenance={"origin":"saved_discovery_cache" if record.get("ordinary_cache") else "validated_scoped_metadata_cache","source":source})
+                    ident = str(raw.get("id") or "").rstrip("/").rsplit("/", 1)[-1]
+                    has_content = raw.get("has_content") if isinstance(raw.get("has_content"), dict) else {}
+                    content_urls = raw.get("content_urls") if isinstance(raw.get("content_urls"), dict) else {}
+                    content_pdf = content_urls.get("pdf") or (f"https://content.openalex.org/works/{ident}.pdf" if (has_content.get("pdf") and ident) else None)
+                    if content_pdf:
+                        add(content_pdf, provider, "licensed_mirror", "provider_reported_open_access",
+                            "openalex_content_cache", provenance={"origin": "openalex_content_cache", "work_id": ident})
+                elif provider=="unpaywall":
+                    for location in raw.get("oa_locations") or []:
+                        if not isinstance(location, dict): continue
+                        host_type = location.get("host_type")
+                        kind = "institutional_repository" if host_type == "repository" else "publisher" if host_type == "publisher" else "provider_metadata"
+                        pdf_url = location.get("url_for_pdf")
+                        if pdf_url:
+                            add(pdf_url, provider, kind, "provider_reported_open_access" if location.get("is_oa") else "availability_unverified",
+                                location.get("version"), provenance={"origin": "unpaywall_api", "endpoint_id": location.get("endpoint_id")})
+                        elif location.get("url"):
+                            add(location["url"], provider, kind, "availability_unverified",
+                                location.get("version"), link_type="landing_page", provenance={"origin": "unpaywall_api"})
                 else:
                     oa=raw.get("openAccessPdf") or {}
                     if oa.get("url"):add(oa["url"],provider,access="provider_reported_open_access",provenance={"origin":"validated_scoped_metadata_cache","status":oa.get("status")})
@@ -154,6 +182,36 @@ class SourceResolver:
         priorities={"institutional_repository":0,"publisher":1,"author_repository":2,"licensed_mirror":3,"provider_metadata":4}
         ordered=sorted(candidates.values(),key=lambda r:(r["link_type"]!="pdf",r["previously_attempted"],priorities[r["source_type"]],r["url"]))
         return {"expected":expected,"local":local_status,"sources":ordered,"availability_tested":False}
+
+    def expand_sources(self, paper, transport, *, email=None, openalex_api_key=""):
+        """Live metadata expansion across OpenAlex, Unpaywall, and Semantic Scholar.
+
+        Strictly optional: queries documented free APIs when transport is supplied,
+        stores payloads in the local cache table, and returns updated resolve(paper).
+        """
+        from discovery.clients import OpenAlex, SemanticScholar, Unpaywall
+        doi = normalize_doi(paper.doi)
+        if not doi:
+            return self.resolve(paper)
+        try:
+            oa_client = OpenAlex(transport, api_key=openalex_api_key)
+            _, oa_data = oa_client.work(doi)
+            self.store.cache(f"openalex:work:{doi}", oa_data)
+        except Exception:
+            pass
+        try:
+            up_client = Unpaywall(transport, email=email)
+            _, up_data = up_client.paper(doi)
+            self.store.cache(f"unpaywall:doi:{doi}", up_data)
+        except Exception:
+            pass
+        try:
+            s2_client = SemanticScholar(transport)
+            _, s2_data = s2_client.paper(doi)
+            self.store.cache(f"semantic_scholar:doi:{doi}", s2_data)
+        except Exception:
+            pass
+        return self.resolve(paper)
 
 
 def same_publication(a,b):

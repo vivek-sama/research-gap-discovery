@@ -9,7 +9,7 @@ import time
 from analysis.rejected_capture import RejectedResponseStore,NAME,credential_free,safe_metadata
 from analysis.schema import SPAN_CONTRACT
 from analysis.source_spans import digest
-from analysis.span_resolution import POLICY,replay
+from analysis.span_resolution import POLICY, POLICIES, replay
 from processing.readonly import ReadOnlyStore
 from processing.records import ProcessingError,paper_id
 from reporting.span_replay import preview_html
@@ -79,7 +79,7 @@ def main(argv=None,*,diagnostics=None):
     parser=argparse.ArgumentParser(description='Explicit offline prefix-policy replay; no trusted import or network execution.')
     parser.add_argument('--data-dir',required=True)
     parser.add_argument('--capture-id',required=True)
-    parser.add_argument('--policy',choices=[POLICY],required=True)
+    parser.add_argument('--policy',choices=sorted(POLICIES),required=True)
     args=parser.parse_args(argv)
     try:
         store=ReadOnlyStore(args.data_dir)

@@ -7,7 +7,7 @@ from unittest.mock import Mock,patch
 import unittest
 
 from analysis import source_spans as spans
-from analysis.span_resolution import POLICY,STATUS,materialize,replay,_resolve
+from analysis.span_resolution import POLICY,EXACT_MAPPING_POLICY,EXACT_MAPPINGS,STATUS,materialize,replay,_resolve
 from analysis.schema import SPAN_CONTRACT,QUOTATION_CONTRACT
 from analysis.paper import PaperAnalyzer,analysis_segments,analysis_payload
 from analysis.status import usable_analysis
@@ -153,6 +153,49 @@ class ResolutionTests(unittest.TestCase):
                 ('paper_id','paper-'+'b'*32),('request_body_sha256','0'*64),('evidence_contract',QUOTATION_CONTRACT)]:
             changed=deepcopy(record);changed['metadata'][field]=new
             with self.subTest(field=field),self.assertRaises(ProcessingError):self.run_replay(changed,raw)
+
+    def test_exact_mapping_policy_resolves_approved_single_char_mapping(self):
+        self.setup_registry()
+        test_val = wire([self.sid])
+        test_val['gaps'] = [{'question': 'Q?', 'kind': 'inferred', 'reason_unanswered': 'R', 'evidence_span_ids': ['sp-b8ba05195ee1beed5706c425']}]
+        with patch.dict(EXACT_MAPPINGS, {(
+            'test-capture-1', self.pid, 1, '$.gaps[0].evidence_span_ids[0]', 'sp-b8ba05195ee1beed5706c425'
+        ): {'canonical_id': self.sid, 'captured_response_sha256': '1'*64, 'rule': 'single_character_hex_substitution_unambiguous_registry_match'}}):
+            canonical, audit = materialize(test_val, self.registry, self.extraction, allowed_ids=list(self.registry['spans'].keys()),
+                expected_paper_id=self.pid, policy=EXACT_MAPPING_POLICY,
+                capture_id='test-capture-1',
+                response_sha256='1'*64,
+                segment_number=1)
+            self.assertEqual(len(canonical['gaps'][0]['evidence']), 1)
+            self.assertEqual(len(audit['canonicalizations']), 1)
+            self.assertEqual(audit['canonicalizations'][0]['canonical_id'], self.sid)
+
+    def test_exact_mapping_policy_rejects_unmapped_unknown_id(self):
+        value=self.setup_registry()
+        test_val = deepcopy(value)
+        test_val['gaps'] = [{'question': 'Q?', 'kind': 'inferred', 'reason_unanswered': 'R', 'evidence_span_ids': ['sp-cccc05195ee1beed5706c425']}]
+        from analysis.schema import ValidationFailure
+        with self.assertRaises(ValidationFailure):
+            materialize(test_val, self.registry, self.extraction, allowed_ids=list(self.registry['spans'].keys()),
+                expected_paper_id=self.pid, policy=EXACT_MAPPING_POLICY,
+                capture_id='test-capture-1',
+                response_sha256='1'*64,
+                segment_number=1)
+
+    def test_exact_mapping_policy_rejects_mismatched_response_hash(self):
+        value=self.setup_registry()
+        test_val = deepcopy(value)
+        test_val['gaps'] = [{'question': 'Q?', 'kind': 'inferred', 'reason_unanswered': 'R', 'evidence_span_ids': ['sp-b8ba05195ee1beed5706c425']}]
+        from analysis.schema import ValidationFailure
+        with patch.dict(EXACT_MAPPINGS, {(
+            'test-capture-1', self.pid, 1, '$.gaps[0].evidence_span_ids[0]', 'sp-b8ba05195ee1beed5706c425'
+        ): {'canonical_id': self.sid, 'captured_response_sha256': '1'*64, 'rule': 'single_character_hex_substitution_unambiguous_registry_match'}}):
+            with self.assertRaises(ValidationFailure):
+                materialize(test_val, self.registry, self.extraction, allowed_ids=list(self.registry['spans'].keys()),
+                    expected_paper_id=self.pid, policy=EXACT_MAPPING_POLICY,
+                    capture_id='test-capture-1',
+                    response_sha256='0'*64,
+                    segment_number=1)
 
 
 class ReplayCLITests(unittest.TestCase):

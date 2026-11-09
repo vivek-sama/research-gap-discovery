@@ -151,7 +151,10 @@ class Pilot:
         path=self.store.local_path(a["pdf_path"])
         if digest(path.read_bytes()) != a["content_hash"]:
             raise ProcessingError("The original acquired PDF changed; it will not be overwritten.")
-        e=self.store.get("extraction",pid,content_hash=a["content_hash"])
+        from analysis.status import latest_analysis
+        la=latest_analysis(self.store,pid)
+        v=la.get("extraction_version") if (la and la.get("extraction_version")) else None
+        e=self.store.get("extraction",pid,version=v,content_hash=a["content_hash"])
         if not e or e["content_hash"] != a["content_hash"] or [p["page_number"] for p in e["pages"]] != list(range(1,inspect_pdf(path.read_bytes())[0]+1)):
             raise ProcessingError("Extract this exact PDF and preserve all physical pages before analysis.")
         return e

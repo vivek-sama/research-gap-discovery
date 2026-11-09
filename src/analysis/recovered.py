@@ -176,3 +176,120 @@ def compatible_analysis(store,ident,item,*,model,profile):
             or record['content_hash']!=item['content_hash'] or record['extraction_version']!=item['extraction_version']
             or record['model']!=model or record['request_profile']!=profile):return None
     return record
+
+
+def import_recovered_segment(store, capture_id, *, policy, authorized_by, diagnostics=None):
+    """Explicitly authorized technical segment checkpoint import; never full-paper analysis."""
+    from research.span_replay import load_preview
+    from .rejected_capture import RejectedResponseStore
+    from .response_validation import parse_json
+    from .paper import PaperAnalyzer, validate_checkpoint, validate_source_quotes, analysis_segments
+    from research.independent_pilot import Pilot
+    from research.pilot_control import VERSION as CONTROL_VERSION
+    from processing.records import paper_id
+    if not isinstance(authorized_by, str) or not authorized_by.strip() or len(authorized_by) > 200:
+        raise ProcessingError('Identify the explicit offline segment import authorization.')
+    preview = load_preview(store, capture_id, policy=policy, diagnostics=diagnostics)
+    if preview['total_segments'] <= 1:
+        raise ProcessingError('Single-segment papers use import_capture; this is for multi-segment paper checkpoints.')
+    private = diagnostics or RejectedResponseStore()
+    record, raw = private._read(private.directory / (capture_id + '.json'))
+    if record['response_sha256'] != preview['captured_response_sha256']:
+        raise ProcessingError('Capture changed during import preflight.')
+    envelope = parse_json(raw.decode('utf-8'))
+    model = record['metadata']['requested_model']
+    pid = preview['paper_id']
+    extraction = store.get('extraction', pid, content_hash=record['metadata']['source_pdf_sha256'])
+    registry = spans.build_registry(pid, extraction)
+
+    authority = store.get('pilot_authority', preview['original_execution_id'], CONTROL_VERSION) or {}
+    pilot_id = authority.get('approval', {}).get('pilot_id')
+    if not pilot_id:
+        raise ProcessingError('Original pilot identity could not be verified.')
+    pilot = Pilot(store, pilot_id, analysis_contract=SPAN_CONTRACT, analysis_paper_id=pid)
+    paper = next(p for p in pilot._papers() if paper_id(p) == pid)
+    chunks = analysis_segments(paper, extraction, pilot.record()['segment_chars'], SPAN_CONTRACT)
+    segment_idx = preview['segment_number'] - 1
+    chunk = chunks[segment_idx]
+
+    analyzer = PaperAnalyzer(None, None, '', model, segment_chars=pilot.record()['segment_chars'], contract_version=SPAN_CONTRACT)
+    wire = analyzer._parse_json(envelope)
+
+    canonical, resolution_audit = materialize(wire, registry, extraction, [f['span_id'] for f in chunk],
+        expected_paper_id=pid, policy=policy, capture_id=capture_id,
+        response_sha256=record['response_sha256'], segment_number=preview['segment_number'])
+
+    resolved_wire = deepcopy(wire)
+    for change in resolution_audit['canonicalizations']:
+        path = change['path']
+        parts = path.replace('$.', '').replace(']', '').split('[')
+        if 'research_objective' in path:
+            resolved_wire['research_objective']['evidence_span_ids'][int(parts[1])] = change['canonical_id']
+        else:
+            role = parts[0]
+            item_idx = int(parts[1].split('.')[0])
+            span_idx = int(parts[2])
+            resolved_wire[role][item_idx]['evidence_span_ids'][span_idx] = change['canonical_id']
+
+    restored, mat_audit = spans.materialize(resolved_wire, registry, extraction, [f['span_id'] for f in chunk])
+    if restored != canonical or mat_audit != resolution_audit['v6_materialization']:
+        raise ProcessingError('Canonicalized span selection failed strict materialization recheck.')
+
+    plan = preview['persistence_preflight']
+    segment_version = plan['original_v6_segment_version']
+    chunk_key = plan['original_segment_key']
+    timestamp = now()
+
+    checkpoint = {
+        'paper_id': pid,
+        'response': canonical,
+        'model_provenance': {
+            'requested_model': model,
+            'provider_reported_model': envelope.get('modelVersion', model),
+            'reported_model_source': 'provider response modelVersion'
+        },
+        'segment_number': preview['segment_number'],
+        'total_segments': preview['total_segments'],
+        'source_pdf_hash': extraction['content_hash'],
+        'extraction_version': extraction['extraction_version'],
+        'segment_chars': pilot.record()['segment_chars'],
+        'page_fragments': [{k: f[k] for k in ('page_number', 'start', 'end')} for f in chunk],
+        'span_selection_response': resolved_wire,
+        'source_span_audit': resolution_audit['v6_materialization'],
+        'recovery_audit': {
+            'kind': 'audited_segment_recovery_v1',
+            'policy': policy,
+            'capture_artifact_id': capture_id,
+            'captured_response_sha256': preview['captured_response_sha256'],
+            'original_execution_id': preview['original_execution_id'],
+            'original_receipt_id': preview['original_receipt_id'],
+            'canonicalizations_count': len(resolution_audit['canonicalizations']),
+            'authorized_by': authorized_by.strip(),
+            'imported_at': timestamp,
+            'technical_validation_status': 'passed',
+            'researcher_approved': False
+        }
+    }
+
+    val = validate_checkpoint(checkpoint, pid, extraction, chunks, segment_idx, pilot.record()['segment_chars'], contract_version=SPAN_CONTRACT)
+    validate_source_quotes(val, chunk, contract_version=SPAN_CONTRACT)
+
+    store.put('analysis_segment', pid, segment_version, chunk_key, checkpoint)
+
+    event = {
+        'kind': 'analysis_segment_recovery_import',
+        'paper_id': pid,
+        'segment_number': preview['segment_number'],
+        'total_segments': preview['total_segments'],
+        'segment_version': segment_version,
+        'chunk_key': chunk_key,
+        'capture_artifact_id': capture_id,
+        'authorized_by': authorized_by.strip(),
+        'at': timestamp,
+        'policy': policy,
+        'canonicalizations': len(resolution_audit['canonicalizations']),
+        'technical_validation_status': 'passed',
+        'researcher_approved': False
+    }
+    store.event('analysis_segment_recovery_import', pid, event)
+    return checkpoint

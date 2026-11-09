@@ -18,7 +18,7 @@ from processing.records import ProcessingError
 from .schema import CONTRACTS
 
 MAX_BYTES = 1_000_000  # Whole JSON artifact, including metadata/base64 overhead.
-MAX_FAILURES = 5
+MAX_FAILURES = 20
 RETENTION_SECONDS = 7 * 24 * 60 * 60
 KIND = 'rejected-paper-response-v1'
 POLICY = 'unicode-whitespace-collapse-v1'

@@ -38,7 +38,8 @@ def acquire(pilot,approval,ledger):
     pilot._stage("pdfs","running",scope=scope)
     results=[];denied_hosts=set()
     for outcome in artifacts(pilot.store,"pdf_source_outcome"):
-        if outcome.get("http_status") in {401,403,429,451}:denied_hosts.update(outcome.get("hosts",[]))
+        if outcome.get("http_status") in {401,403,429,451} or outcome.get("status")=="access_restricted":
+            denied_hosts.update(outcome.get("hosts",[]))
     for paper in pilot._papers():
         pid=paper_id(paper)
         local=SourceResolver(pilot.store,confirmed=pilot.record()["identities"]).resolve(paper)["local"]
@@ -107,7 +108,8 @@ def acquire(pilot,approval,ledger):
                 item["status"]="authorization_or_integrity_blocked"
             finally:
                 item.update(hosts=sorted({urlsplit(u).hostname for u in hops}),http_attempts=len(gate.receipts)-before)
-                if item["http_status"] in {401,403,429,451}:denied_hosts.update(item["hosts"])
+                if item["http_status"] in {401,403,429,451} or item["status"]=="access_restricted":
+                    denied_hosts.update(item["hosts"])
                 # Unique outcome per immutable root intent; no replacement.
                 if item["http_attempts"]:
                     gate.finish(item["status"],http_status=item["http_status"])

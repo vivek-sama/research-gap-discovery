@@ -73,16 +73,20 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 class PublicPDFDownloader:
     def __init__(self, *, resolver=socket.getaddrinfo, connection=PinnedHTTPS,
-                 max_bytes=MAX_BYTES, timeout=10, deadline=90, max_redirects=3, max_requests=60, before_request=None):
+                 max_bytes=MAX_BYTES, timeout=10, deadline=90, max_redirects=3, max_requests=60, before_request=None,
+                 headers=None, max_retries=0):
         self.resolver, self.connection = resolver, connection
         self.max_bytes, self.timeout, self.deadline = max_bytes, timeout, deadline
         self.max_redirects = max_redirects
         self.requests = 0
         self.max_requests = max_requests
         self.before_request = before_request
+        self.headers = headers or {}
+        self.max_retries = max_retries
 
     def download(self, url):
         started = time.monotonic()
+        transient_retries = 0
         for hop in range(self.max_redirects + 1):
             if self.requests >= self.max_requests:
                 raise DownloadError("download_failed", "PDF request budget exhausted; no further network calls were made.")
@@ -95,8 +99,18 @@ class PublicPDFDownloader:
                     raise DownloadError("download_failed", "PDF download exceeded its time limit.")
                 target = urlsplit(url)
                 self.requests += 1
-                connection.request("GET", target.path + ("?" + target.query if target.query else ""), headers={
-                    "Accept": "application/pdf", "User-Agent": "research-gap-discovery/0.2", "Accept-Encoding": "identity"})
+                req_headers = {
+                    "Accept": "application/pdf",
+                    "User-Agent": "research-gap-discovery/0.2",
+                    "Accept-Encoding": "identity",
+                    **self.headers,
+                }
+                if host == "content.openalex.org" or host.endswith(".openalex.org"):
+                    import os
+                    openalex_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+                    if openalex_key and "Authorization" not in req_headers:
+                        req_headers["Authorization"] = f"Bearer {openalex_key}"
+                connection.request("GET", target.path + ("?" + target.query if target.query else ""), headers=req_headers)
                 response = connection.getresponse()
                 if response.status in {301, 302, 303, 307, 308}:
                     location = response.getheader("Location")
@@ -108,6 +122,12 @@ class PublicPDFDownloader:
                     raise DownloadError("access_restricted", f"PDF host denied access (HTTP {response.status}); use authorized manual import.", http_status=response.status)
                 if response.status in {404, 410}:
                     raise DownloadError("pdf_unavailable", f"PDF link unavailable (HTTP {response.status}).", http_status=response.status)
+                if response.status in {500, 502, 503, 504}:
+                    if transient_retries < self.max_retries and (time.monotonic() - started) < self.deadline:
+                        transient_retries += 1
+                        time.sleep(0.5)
+                        continue
+                    raise DownloadError("download_failed", f"PDF host returned HTTP {response.status}.", http_status=response.status)
                 if response.status != 200:
                     raise DownloadError("download_failed", f"PDF host returned HTTP {response.status}.", http_status=response.status)
                 mime = (response.getheader("Content-Type") or "").split(";", 1)[0].lower().strip()
@@ -135,6 +155,10 @@ class PublicPDFDownloader:
             except DownloadError:
                 raise
             except TimeoutError:
+                if transient_retries < self.max_retries and (time.monotonic() - started) < self.deadline:
+                    transient_retries += 1
+                    time.sleep(0.5)
+                    continue
                 raise DownloadError("timeout", "PDF request timed out; no retry was made.") from None
             except (OSError, http.client.HTTPException):
                 raise DownloadError("download_failed", "PDF network/TLS request failed; no credentials were sent.") from None

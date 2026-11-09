@@ -6,7 +6,7 @@ import json
 from unittest.mock import patch
 import unittest
 
-from analysis.recovered import import_capture,load_source,compatible_analysis,VERSION,raw_analysis
+from analysis.recovered import import_capture,load_source,compatible_analysis,VERSION,raw_analysis,import_recovered_segment
 from analysis.span_resolution import POLICY
 from analysis.schema import SPAN_CONTRACT
 from analysis.review import prepare_review,draft_document,apply_review
@@ -159,6 +159,12 @@ class RecoveredImportTests(unittest.TestCase):
         self.assertIsNone(self.store.get('analysis',self.pid))
         with redirect_stdout(StringIO()) as output:self.assertEqual(main([*args,'--execute'],diagnostics=self.private),0)
         self.assertFalse(json.loads(output.getvalue())['researcher_approved'])
+
+    def test_segment_recovery_rejects_single_segment_papers(self):
+        self.configured()
+        with self.assertRaises(ProcessingError):
+            import_recovered_segment(self.store, self.capture_id, policy=POLICY,
+                authorized_by='SYNTHETIC authorization', diagnostics=self.private)
 
 
 def load_tests(loader,tests,pattern):
