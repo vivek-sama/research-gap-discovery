@@ -1,0 +1,140 @@
+"""Reusable offline quality benchmarks. Makes no network, model or database use outside a temp folder.
+
+A scripted responder stands in for a model, so results describe how the software
+treats a given response. They are never a measurement of a real model's accuracy.
+A live model can be passed to the same functions once a live run is authorized.
+"""
+import argparse
+import json
+from pathlib import Path
+
+from discovery.models import Paper
+from discovery.ranking import AI, STOP, VC, contains, rank
+from discovery.relevance import POSITIVE, RelevanceAssessor, partition
+import re
+
+ROOT = Path(__file__).resolve().parents[2]
+BENCHMARKS = ROOT / "benchmarks"
+SCRIPTED_MODEL = "scripted-benchmark-responder-not-a-real-model"
+
+
+def load(name):
+    return json.loads((BENCHMARKS / name).read_text(encoding="utf-8"))
+
+
+def paper_of(row):
+    return Paper(row["title"], row.get("year"), abstract=row.get("abstract"))
+
+
+class ScriptedRelevance:
+    """Replays hand-written entries by title. A missing title is an authoring error."""
+    model = SCRIPTED_MODEL
+
+    def __init__(self, topic_block):
+        self.rows = {row["title"]: row for row in topic_block["papers"]}
+        self.requests = 0
+
+    def generate(self, prompt_version, instruction, payload, schema, **kw):
+        self.requests += 1
+        entries = []
+        for item in payload["papers"]:
+            row = self.rows[item["title"]]
+            cls, score, domain, intent, method, lexical = row["scripted"]
+            entries.append({"ref": item["ref"], "classification": cls, "score": score, "domain_match": domain, "intent_match": intent,
+                            "method_relevance": method, "lexical_overlap_only": lexical, "explanation": "Scripted benchmark entry: " + row["rationale"]})
+        return {"assessments": entries}
+
+
+def baseline_score(paper, topic, keywords=()):
+    """Frozen copy of the a745f88 generic scoring, kept so the comparison stays reproducible."""
+    lower = topic.casefold()
+    need_ai = contains(lower, "artificial intelligence") or contains(lower, "ai")
+    need_vc = contains(lower, "venture capital") or contains(lower, "vc")
+    if need_ai and need_vc:
+        return rank([paper], topic, keywords)[0].relevance_score
+    terms = sorted(set(re.findall(r"\w+", " ".join([topic, *keywords]).casefold())) - STOP)
+    title = " ".join(re.findall(r"\w+", paper.title.casefold()))
+    text = title + " " + " ".join(re.findall(r"\w+", (paper.abstract or "").casefold()))
+    coverage = sum(1 for t in terms if contains(text, t)) / max(1, len(terms))
+    title_coverage = sum(1 for t in terms if contains(title, t)) / max(1, len(terms))
+    group = AI if need_ai else VC if need_vc else None
+    if group is None:
+        return round(0.75 * coverage + 0.25 * title_coverage, 4)
+    if any(contains(text, p) for p in group):
+        return round(min(1.0, 0.70 + (0.10 if any(contains(title, p) for p in group) else 0.0) + 0.15 * coverage + 0.05 * title_coverage), 4)
+    return round(0.35 * coverage + 0.15 * title_coverage, 4)
+
+
+def _ratio(numerator, denominator):
+    return None if not denominator else round(numerator / denominator, 4)
+
+
+def retrieval_metrics(ordered, selected, labels, top_k):
+    """Ambiguous items are excluded from these denominators and reported separately."""
+    ordered = [i for i in ordered if labels[i] != "ambiguous"]
+    selected = [i for i in selected if labels[i] != "ambiguous"]
+    relevant = {i for i in ordered if labels[i] == "relevant"}
+    hit = sum(i in relevant for i in selected)
+    result = {"selected": len(selected), "true_positives": hit, "relevant_total": len(relevant),
+              "precision": _ratio(hit, len(selected)), "recall": _ratio(hit, len(relevant)), "top_k": {}}
+    for k in top_k:
+        found = sum(i in relevant for i in ordered[:k])
+        result["top_k"][str(k)] = {"precision": _ratio(found, min(k, len(ordered))), "recall": _ratio(found, len(relevant))}
+    return result
+
+
+def run_relevance(*, model_factory=None, data=None):
+    data = data or load("relevance_v1.json")
+    threshold, top_k = data["evaluation"]["thresholds"][0], data["evaluation"]["top_k"]
+    output = {"benchmark": data["name"], "items": 0, "label_provenance": data["label_provenance"], "topics": []}
+    totals = {"baseline": {"tp": 0, "sel": 0, "rel": 0, "traps": 0}, "pipeline": {"tp": 0, "sel": 0, "rel": 0, "traps": 0}}
+    for block in data["topics"]:
+        topic, keywords, labels = block["topic"], block["keywords"], {r["id"]: r["label"] for r in block["papers"]}
+        kinds = {r["id"]: r["kind"] for r in block["papers"]}
+        output["items"] += len(block["papers"])
+        scores = {r["id"]: baseline_score(paper_of(r), topic, keywords) for r in block["papers"]}
+        baseline_order = sorted(scores, key=lambda i: -scores[i])
+        baseline_selected = [i for i in baseline_order if scores[i] >= threshold]
+        papers = {r["id"]: paper_of(r) for r in block["papers"]}
+        by_object = {id(p): i for i, p in papers.items()}
+        model = (model_factory or ScriptedRelevance)(block)
+        report = RelevanceAssessor(model).assess(list(papers.values()), topic, keywords)
+        selected, review, excluded = partition(list(papers.values()), threshold, len(papers))
+        pipeline_order = [by_object[id(p)] for p in [*selected, *review, *excluded]]
+        pipeline_selected = [by_object[id(p)] for p in selected]
+        systems = {"baseline": (baseline_order, baseline_selected), "pipeline": (pipeline_order, pipeline_selected)}
+        row = {"topic": topic, "model_requests": report["batches_sent"]}
+        for name, (order, chosen) in systems.items():
+            metrics = retrieval_metrics(order, chosen, labels, top_k)
+            traps = [i for i in chosen if kinds[i] == "deceptive"]
+            metrics["deceptive_papers_selected"] = traps
+            row[name] = metrics
+            totals[name]["tp"] += metrics["true_positives"]; totals[name]["sel"] += metrics["selected"]
+            totals[name]["rel"] += metrics["relevant_total"]; totals[name]["traps"] += len(traps)
+        ambiguous = [i for i, l in labels.items() if l == "ambiguous"]
+        row["ambiguous_routed_to_review"] = {"count": sum(papers[i].relevance_category == "uncertain" for i in ambiguous), "total": len(ambiguous)}
+        row["guard_interventions"] = sorted(i for i, p in papers.items() if p.relevance_assessment["consistency_flags"])
+        row["errors"] = sorted(i for i, p in papers.items() if (labels[i] == "relevant") != (p.relevance_category in POSITIVE and p.relevance_score >= threshold) and labels[i] != "ambiguous")
+        output["topics"].append(row)
+    for name, total in totals.items():
+        output[name + "_overall"] = {"precision": _ratio(total["tp"], total["sel"]), "recall": _ratio(total["tp"], total["rel"]),
+            "true_positives": total["tp"], "selected": total["sel"], "relevant_total": total["rel"], "deceptive_papers_selected": total["traps"]}
+    output["caution"] = data["scripted_response_notice"]
+    return output
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Offline quality benchmarks. No model, search or download calls are made.")
+    parser.add_argument("--output", help="Write the JSON result to a new file.")
+    args = parser.parse_args(argv)
+    result = {"relevance": run_relevance()}
+    text = json.dumps(result, indent=2)
+    if args.output:
+        with Path(args.output).open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

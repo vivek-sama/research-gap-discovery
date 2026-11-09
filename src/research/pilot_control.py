@@ -20,7 +20,7 @@ from research.synthesis_quarantine import signature
 
 VERSION = "independent-pilot-control-v1"
 MODEL = "gemini-3.5-flash-lite"
-MODEL_STAGES = {"queries", "analysis", "synthesis"}
+MODEL_STAGES = {"queries", "analysis", "synthesis", "relevance"}
 
 
 def paid_disabled():

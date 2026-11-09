@@ -17,14 +17,15 @@ from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRAC
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
-from discovery.pipeline import Options, discover
+from discovery.pipeline import Options, discover, expansion_eligible
 from discovery.queries import GeminiQueries, ManualQueries
 from discovery.ranking import rank
 from discovery.transport import request_cache_key
 from extraction.reader import Extractor, inspect_pdf
 from processing.acquisition import Acquirer, PublicPDFDownloader, DownloadError
 from processing.records import ProcessingError, digest, now, paper_id, paper_from_dict
-from research.pilot_control import (VERSION as CONTROL_VERSION, MODEL, Authority, BoundedTransport,
+from research.evidence_stages import EvidenceStages, normalize_options
+from research.pilot_control import (VERSION as CONTROL_VERSION, MODEL, MODEL_STAGES, Authority, BoundedTransport,
     Gate, OperationSource)
 from research.exploratory import ValidatedCache, URL
 from research.session_execution import ExecutionRuntime, SessionExecution, prepare_sources
@@ -62,7 +63,7 @@ def query_request(topic, keywords):
         return captured.wire
 
 
-class Pilot:
+class Pilot(EvidenceStages):
     """Checkpoints are artifacts/events in the existing processing SQLite database."""
     def __init__(self, store, ident, *, reports_dir=None, opener=None, mocked=False,
                  downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False,
@@ -86,7 +87,7 @@ class Pilot:
     @classmethod
     def create(cls, store, topic, *, queries=(), keywords=(), start_year=2020, end_year=None,
                candidate_limit=20, analysis_target=5, expansion_seeds=0, segment_chars=48000,
-               min_relevance=0.6, synthetic=False, **kwargs):
+               min_relevance=0.6, synthetic=False, evidence_options=None, **kwargs):
         end_year = end_year or datetime.now(timezone.utc).year
         Options(start_year,end_year,candidate_limit,expansion_seeds,min_relevance)
         if (not isinstance(topic,str) or not 3 <= len(topic.strip()) <= 300
@@ -104,6 +105,7 @@ class Pilot:
             "queries":queries,"selected":[],"selection_reason":None,"pdf_permissions":{},"identities":{},
             "created_at":now(),"stages":{"plan":{"status":"completed","at":now()},
                 "queries":{"status":"completed_manual" if queries else "requires_approval","output":queries}}}
+        if evidence_options:record["evidence_options"]=normalize_options(evidence_options)
         store.put("independent_pilot",ident,VERSION,ident,record)
         return cls(store,ident,**kwargs)
 
@@ -133,8 +135,10 @@ class Pilot:
         finally:path.unlink()
 
     def candidates(self):
-        result=self.record()["stages"].get("discovery",{}).get("output")
-        return result["papers"] if isinstance(result,dict) else []
+        if self.evidence_options().get("relevance"):
+            output=self._relevance_output()
+            return [*output["papers"],*output["needs_relevance_review"]] if output else []
+        return self._retrieved()
 
     def _papers(self):
         values={paper_id(paper_from_dict(p)):paper_from_dict(p) for p in self.candidates()}
@@ -254,6 +258,8 @@ class Pilot:
             inputs={"request_key":plan["request_key"],"source_key":plan["source_key"],"request_bytes":plan["request_bytes"],
                 "contract":v5.VERSION,"model":MODEL,"question_count":3,"selected":r["selected"]}
             ceiling=1
+        elif stage in self.EVIDENCE_STAGES:
+            inputs,ceiling=self._evidence_preview(stage)
         else:raise ProcessingError("Preview one of queries, discovery, pdfs, analysis or synthesis.")
         preview={"version":CONTROL_VERSION,"pilot_id":self.ident,"stage":stage,"synthetic":r["synthetic"],"inputs":inputs,
             "scope_key":signature([VERSION,self.ident,stage,inputs]),"request_ceiling":ceiling,
@@ -277,7 +283,7 @@ class Pilot:
 
     def _gate(self, stage, approval, ledger):
         authority=Authority(self.preview(stage),approval,ledger,mocked=self.mocked)
-        if not self.mocked and stage in {"queries","analysis","synthesis"}:
+        if not self.mocked and stage in MODEL_STAGES:
             if not os.getenv("GEMINI_API_KEY") or os.getenv("FREE_TIER_CONFIRMED","false").lower()!="true":
                 raise ProcessingError("Private provider configuration is not ready. No request was made.")
         return Gate(self.store,authority,lambda:self.preview(stage))
@@ -332,7 +338,8 @@ class Pilot:
         self._stage("discovery","running",scope=scope)
         try:
             result=discover(r["topic"],r["keywords"],ManualQueries(r["queries"]),sources,self.store,
-                Options(r["year_from"],r["year_to"],r["candidate_limit"],r["expansion_seeds"],r["min_relevance"]))
+                Options(r["year_from"],r["year_to"],r["candidate_limit"],r["expansion_seeds"],r["min_relevance"],
+                    retrieval_only=bool(self.evidence_options().get("relevance"))))
         except (ProcessingError,DiscoveryError,OSError,KeyboardInterrupt) as exc:
             self._stage("discovery","interrupted" if isinstance(exc,KeyboardInterrupt) else "failed",scope=scope,
                 error={"category":getattr(exc,"code","local_or_interrupted"),"message":"Successful operation checkpoints and request receipts remain preserved. No automatic retry."})
@@ -353,9 +360,11 @@ class Pilot:
             if any(e.get("kind") in {"search","ssrn_search"} for e in value["log"]):papers.extend(paper_from_dict(p) for p in value["papers"])
         r=self.record();eligible=[p for p in papers if type(p.year) is int and r["year_from"]<=p.year<=r["year_to"]]
         ranked=rank(deduplicate(eligible),r["topic"],r["keywords"])
-        return {paper_id(p) for p in [p for p in ranked if p.relevance_score>=r["min_relevance"]][:r["expansion_seeds"]]}
+        return {paper_id(p) for p in [p for p in ranked if expansion_eligible(p,r["min_relevance"])][:r["expansion_seeds"]]}
 
     def select(self, ids, reason):
+        if self.evidence_options().get("relevance") and not self._relevance_output():
+            raise ProcessingError("This pilot requires its relevance stage before researcher selection.")
         r=self.record();available={paper_id(paper_from_dict(p)) for p in self.candidates()}
         if (not isinstance(reason,str) or not reason.strip() or not 2<=len(ids)<=r["analysis_target"]
                 or len(set(ids))!=len(ids) or not set(ids)<=available):
@@ -561,13 +570,14 @@ class Pilot:
             packet=load(sessions,record)
         else:packet=sessions.execution.result(record)
         source=prepare_sources(sessions.service,record)
-        scope=signature([packet["model_result"]["input_key"],r["stages"]["discovery"]["output"],r["selected"],r["selection_reason"]])
+        discovery=self._discovery_output()
+        scope=signature([packet["model_result"]["input_key"],discovery,r["selected"],r["selection_reason"]])
         previous=r["stages"].get("reports",{})
         if previous.get("status")=="completed" and previous.get("scope_key")==scope:return previous["output"]
         directory=self.reports_dir/self.ident.removeprefix("pilot-")[:16]/scope[:16]
         run=previous.get("output",{}).get("run") if previous.get("scope_key")==scope and isinstance(previous.get("output"),dict) else None
         if not run:
-            run=build_run(r["topic"],self.store,source["analyses"],discovery=r["stages"]["discovery"]["output"],
+            run=build_run(r["topic"],self.store,source["analyses"],discovery=discovery,
                 exploratory_catalog=source["catalog"],exploratory_result=packet["model_result"],synthetic=r["synthetic"],max_verify=0,
                 execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5","verification":"not_run"})
             from analysis.review import prepare_review
@@ -598,10 +608,16 @@ class Pilot:
         if not self.record()["queries"]:
             if not permitted("queries"):return wait("queries","requires_approval",self.preview("queries"))
             self.queries(*approvals["queries"])
-        if not self.candidates():
+        if not self._retrieved():
             if not permitted("discovery"):return wait("discovery","requires_approval",self.preview("discovery"))
             self.discover(*approvals["discovery"])
-            if not self.candidates():return wait("discovery","failed_preserved_results_and_receipts")
+            if not self._retrieved():return wait("discovery","failed_preserved_results_and_receipts")
+        if self.evidence_options().get("relevance") and self.record()["stages"].get("relevance",{}).get("status")!="completed":
+            if not self.record()["selected"]:
+                if not permitted("relevance"):return wait("relevance","requires_approval",self.preview("relevance"))
+                self.assess_relevance(*approvals["relevance"])
+                if self.record()["stages"]["relevance"]["status"]!="completed":
+                    return wait("relevance","incomplete_unjudged_papers_remain_in_researcher_review")
         if not self.record()["selected"]:return wait("selection","requires_researcher_selection")
         missing=[p for p in self._papers() if paper_id(p) not in self.record()["identities"]]
         if missing:
