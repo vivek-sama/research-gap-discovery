@@ -128,7 +128,7 @@ def main(argv=None):
         if args.paper_id and not set(args.paper_id) <= set(available):
             raise ProcessingError("One or more selected paper identifiers are absent from the input export.")
         selected = rank([p for ident, p in available.items() if not args.paper_id or ident in args.paper_id], args.topic, args.keyword)[:args.max_papers]
-        analyses, processing = [], []
+        analyses, processing, confirmed = [], [], {}
         downloader = PublicPDFDownloader(max_requests=args.pdf_limit)
         for paper in selected:
             acquired = Acquirer(store, downloader).acquire(paper, approved=args.approve_downloads)
@@ -144,8 +144,11 @@ def main(argv=None):
             processing.append({"paper_id": paper_id(paper), "acquisition": acquired["status"], "extraction": extraction["status"], "analysis": analysis["status"], "errors": analysis.get("errors", [])})
             if usable_analysis(analysis):
                 analyses.append(analysis)
+                if args.confirm_paper_match:
+                    # The researcher's confirmation applies to these exact acquired bytes only.
+                    confirmed[paper_id(paper)] = analysis["content_hash"]
         run = build_run(args.topic, store, analyses, discovery=discovery, model=model, sources=sources,
-                        verification_approved=args.approve_live, max_verify=args.max_verify, refresh=args.refresh_verification)
+                        verification_approved=args.approve_live, max_verify=args.max_verify, refresh=args.refresh_verification, confirmed_identities=confirmed)
         run["processing"] = processing
         run["metrics"]["total_processing_seconds"] = round(time.perf_counter() - command_started, 3)
         run["api_usage"] = {"gemini_http_attempts": gemini.requests, "metadata_http_attempts": metadata.requests,

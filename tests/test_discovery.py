@@ -17,7 +17,7 @@ from discovery.clients import OpenAlex, SemanticScholar, openalex_paper, semanti
 from discovery.models import DiscoveryError, Paper, deduplicate, normalize_doi
 from discovery.pipeline import Options, discover
 from discovery.queries import GeminiQueries, ManualQueries
-from discovery.ranking import rank
+from discovery.ranking import LEGACY_FROZEN_PILOT, rank as _rank
 from discovery.storage import Store
 from discovery.transport import NoRedirects, Transport
 
@@ -41,6 +41,11 @@ def s2(ident="s1", year=2023):
             "authors": [{"name": "Ada Author"}], "abstract": "Artificial intelligence startup screening and venture capital decisions.",
             "externalIds": {"DOI": "10.2139/SSRN.12345"}, "url": "https://www.semanticscholar.org/paper/" + ident,
             "publicationTypes": ["Preprint"], "openAccessPdf": None, "journal": None}
+
+
+def rank(papers, topic, keywords=()):
+    """These tests cover the historical rules, which run only under the frozen-pilot policy."""
+    return _rank(papers, topic, keywords, legacy_policy=LEGACY_FROZEN_PILOT)
 
 
 class LocalTest(unittest.TestCase):

@@ -43,6 +43,7 @@ def source_of(paper, *, scope=None, pages=(), verified=False):
 
 def raw(ref="S1", relationship="direct_answer", same="yes", quote=QUOTE, page=0, rationale="Addresses the outcome.", **extra):
     return {"ref": ref, "relationship": relationship, "same_outcome": same, "same_population_or_setting": "yes", "rationale": rationale,
+            "scope_checks": [{"dimension": "outcome", "question_constraint": "referral times", "study_scope": "referral times", "alignment": "same"}],
             "evidence": [{"quote": quote, "page_number": page}], **extra}
 
 

@@ -17,9 +17,9 @@ def review_candidate(store, candidate, decision, comment):
 
 
 NOVELTY = {"already_addressed": 1, "partially_addressed": 2, "supported_within_searched_literature": 3, "uncertain": 1,
-           "substantially_addressed": 1, "likely_addressed_fulltext_required": 1, "conflicting_evidence_human_review": 2,
+           "substantially_addressed": 1, "likely_addressed_scope_confirmation_required": 1, "likely_addressed_fulltext_required": 1, "conflicting_evidence_human_review": 2,
            "potentially_underexplored": 3, "insufficient_evidence": 1}
-ADDRESSED = {"already_addressed", "substantially_addressed", "likely_addressed_fulltext_required"}
+ADDRESSED = {"already_addressed", "substantially_addressed", "likely_addressed_scope_confirmation_required", "likely_addressed_fulltext_required"}
 
 
 def score(candidate, verification, store, support=None):

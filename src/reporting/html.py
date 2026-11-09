@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 STATUS = {"already_addressed": "Already addressed", "partially_addressed": "Partially addressed",
           "substantially_addressed": "Substantially addressed (researcher confirmation pending)",
+          "likely_addressed_scope_confirmation_required": "Likely addressed (scope confirmation required)",
           "likely_addressed_fulltext_required": "Likely addressed (full-text confirmation required)",
           "conflicting_evidence_human_review": "Conflicting evidence (researcher review required)",
           "potentially_underexplored": "Potentially underexplored within searched literature",

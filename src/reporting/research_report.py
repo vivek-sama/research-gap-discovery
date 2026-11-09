@@ -20,6 +20,7 @@ VERIFICATION = {"supported_within_searched_literature": "Supported within the se
                 "already_addressed": "An answering study was found", "partially_addressed": "Partially addressed",
                 "uncertain": "Verification pending or inconclusive",
                 "substantially_addressed": "Substantially addressed: located full-text passage, researcher confirmation pending",
+                "likely_addressed_scope_confirmation_required": "Likely addressed: scope confirmation required",
                 "likely_addressed_fulltext_required": "Likely addressed: full-text confirmation required",
                 "conflicting_evidence_human_review": "Conflicting evidence: researcher review required",
                 "potentially_underexplored": "Potentially underexplored within the searched literature",
@@ -179,7 +180,7 @@ def report_document(run, *, topic=None):
             "research_context": c.get("exploratory_context", {}), "methodology": c.get("methodology_suggestions", "Not specified"),
             "verification_assessments": [{"paper": papers.get(a["paper_id"], {}).get("title", a["paper_id"]),
                 "relationship": a["relationship"], "rationale": a["rationale"], "scope": a["scope"],
-                "provisional": a["provisional"], "evidence": _evidence(a["evidence"]), **({"evidence_tier": TIER_LABELS[a["evidence_tier"]], "year": a.get("paper_year")} if a.get("evidence_tier") else {})} for a in verification.get("assessments", [])],
+                "provisional": a["provisional"], "evidence": _evidence(a["evidence"]), **({"evidence_tier": TIER_LABELS[a["evidence_tier"]], "year": a.get("paper_year"), "evidence_states": a.get("evidence_states", {}), "scope_flags": a.get("flags", []), "scope_checks": a.get("scope_checks", [])} if a.get("evidence_tier") else {})} for a in verification.get("assessments", [])],
             "verification_queries": verification.get("coverage", {}).get("planned_queries", []),
             "search_operations": verification.get("coverage", {}).get("operations", []),
             "verification_execution": verification.get("execution_mode", "saved_record"),
@@ -263,6 +264,14 @@ def _passages(values):
     return "".join(f'<blockquote>{h(e["quote"])}<footer>{"Physical PDF page " + h(e["page_number"]) if e["page_number"] is not None else "Abstract or metadata; no PDF page"} - {h(e["location_status"])}</footer></blockquote>' for e in values)
 
 
+def _study_states(assessment):
+    states, output = assessment.get("evidence_states") or {}, ""
+    if states.get("pdf_acquisition") == "acquired":
+        output += f'<p class="muted">PDF identity: {h(states.get("pdf_identity", "not recorded").replace("_", " "))}</p>'
+    notes = [f.replace("_", " ") for f in assessment.get("scope_flags", [])]
+    return output + (f'<p class="muted">Review notes: {h("; ".join(notes))}</p>' if notes else "")
+
+
 def _support_html(rows):
     return ''.join(f'<div class="report-card"><p><span class="badge provisional">{h(r["classification"])}</span> {h(r["disposition"].replace("_", " "))}</p><p>{h(r["text"])}</p><p class="muted">{h(r["explanation"])}</p>'
                    + (f'<p class="muted">Not established: {h(", ".join(r["unsupported_elements"]))}</p>' if r["unsupported_elements"] else '')
@@ -297,7 +306,7 @@ def _opportunity_details(opportunity):
             output += '<p class="badge provisional">Not listed as a priority opportunity while this literature challenge stands</p>'
         output += '<p>Challenge queries were written separately from the question alone, covering: ' + h(", ".join(challenge["facets"]) or "no facets recorded") + '. ' + h(challenge["novelty_statement"]) + '</p>'
     for assessment in opportunity.get("verification_assessments", []):
-        output += f'<p><strong>{h(assessment["paper"])}</strong> - {h(assessment["relationship"])} - {h(assessment.get("evidence_tier") or assessment["scope"])} - {"Provisional assessment" if assessment["provisional"] else "Full-text quote located; interpretation needs review"}</p><p>{h(assessment["rationale"])}</p>' + _passages(assessment["evidence"])
+        output += f'<p><strong>{h(assessment["paper"])}</strong> - {h(assessment["relationship"])} - {h(assessment.get("evidence_tier") or assessment["scope"])} - {"Provisional assessment" if assessment["provisional"] else "Full-text quote located; interpretation needs review"}</p>{_study_states(assessment)}<p>{h(assessment["rationale"])}</p>' + _passages(assessment["evidence"])
     queries = opportunity.get("verification_queries", []) or context.get("verification_searches", [])
     output += '<details><summary>Verification queries and search coverage</summary><ul>' + ''.join('<li>' + h(q) + '</li>' for q in queries) + '</ul>'
     operations = opportunity.get("search_operations", [])

@@ -18,16 +18,22 @@ ASSESSMENT = obj({"paper_id": STRING, "relationship": {"type": "STRING", "enum":
 ASSESSMENTS = obj({"assessments": array(ASSESSMENT)})
 
 
-def answering_source(paper, store):
+def answering_source(paper, store, *, confirmed=None):
+    """Load a study's evidence. Analyzed text counts as full text only with a confirmed identity."""
+    from verification.identity import document_identity
     ident = paper_id(paper)
     analysis = latest_analysis(store, ident)
     extraction = store.get("extraction", ident, version=analysis.get("extraction_version"), content_hash=analysis["content_hash"]) if analysis else None
     source = {"paper_id": ident, "paper": paper.to_dict(), "scope": "abstract_only" if paper.abstract else "metadata_only",
-              "abstract": paper.abstract, "claims": [], "evidence": [], "pages": []}
+              "abstract": paper.abstract, "claims": [], "evidence": [], "pages": [], "identity_verified": False}
     if analysis and extraction and usable_analysis(analysis):
         catalog = source_catalog([analysis], store)
-        source.update(scope=analysis["analysis_scope"], analysis_status=analysis["status"], claims=list(catalog["claims"].values()),
-                      evidence=list(catalog["evidence"].values()), pages=extraction.get("pages", []))
+        identity = document_identity(store, paper, analysis["content_hash"], confirmed=confirmed)
+        # Other analysis scopes are already not full text and keep their own conservative label.
+        scope = "unconfirmed_pdf_text" if not identity["verified"] and analysis["analysis_scope"] in {"full_pdf_text", "partial_pdf_text"} else analysis["analysis_scope"]
+        source.update(scope=scope, analysis_status=analysis["status"], claims=list(catalog["claims"].values()),
+                      evidence=list(catalog["evidence"].values()), pages=extraction.get("pages", []), document_identity=identity,
+                      identity_verified=identity["verified"], text_extraction=extraction.get("status", "unknown"))
     return source
 
 
@@ -72,7 +78,7 @@ def classify_verification(candidate, assessments, coverage):
     return "uncertain", "Insufficient reviewed full-text evidence or incomplete search coverage. Metadata/abstract assessments remain provisional; unsuccessful searches do not establish novelty."
 
 
-def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False, cache_store=None, date_constraint=None):
+def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False, cache_store=None, date_constraint=None, confirmed_identities=None):
     if not 1 <= max_queries <= 4 or not 1 <= max_studies <= 12:
         raise ProcessingError("Verification permits 1-4 queries and 1-12 assessed studies per candidate.")
     ident = candidate["candidate_id"]
@@ -80,7 +86,7 @@ def verify(candidate, store, sources=(), *, model=None, queries=None, approved=F
     from verification.challenge import normalize_dates, within
     constraint = normalize_dates(date_constraint)
     # No hidden year floor: an older study can still answer a proposed question.
-    cache_key = stable_id(candidate, queries, max_queries, max_studies, [s.name for s in sources], model_name, "no-year-floor", constraint)
+    cache_key = stable_id(candidate, queries, max_queries, max_studies, [s.name for s in sources], model_name, "no-year-floor", constraint, sorted((confirmed_identities or {}).items()))
     cached = (cache_store or store).get("verification", ident, VERIFICATION_VERSION, cache_key)
     if cached and not refresh and (datetime.now(timezone.utc) - datetime.fromisoformat(cached["created_at"])).total_seconds() < 7 * 86400:
         return {**cached, "cache_hit": True}
@@ -134,7 +140,7 @@ def verify(candidate, store, sources=(), *, model=None, queries=None, approved=F
                         completed_at=now(), assessed_limit=max_studies)
         terms = set(re.findall(r"\w+", candidate["question"].casefold()))
         ordered = sorted(unique, key=lambda p: -len(terms & set(re.findall(r"\w+", (p.title + " " + (p.abstract or "")).casefold()))))
-        selected = [answering_source(p, store) for p in ordered[:max_studies]]
+        selected = [answering_source(p, store, confirmed=confirmed_identities) for p in ordered[:max_studies]]
         if model and selected:
             # Send structured analyses and exact known snippets, not full PDFs again.
             payload = [{k: v for k, v in source.items() if k != "pages"} for source in selected]

@@ -19,7 +19,7 @@ from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
 from discovery.pipeline import Options, discover, expansion_eligible
 from discovery.queries import GeminiQueries, ManualQueries
-from discovery.ranking import rank
+from discovery.ranking import LEGACY_FROZEN_PILOT, rank
 from discovery.transport import request_cache_key
 from extraction.reader import Extractor, inspect_pdf
 from processing.acquisition import Acquirer, PublicPDFDownloader, DownloadError
@@ -34,6 +34,9 @@ from research.workflow import build_run, export_run
 
 VERSION = "independent-pilot-v1"
 PROFILE = "flash-lite-minimal-v1"
+# The one run whose saved results depend on the historical lexical rules. Named by
+# identity, so another run on the same topic cannot inherit them.
+FROZEN_LEGACY_PILOTS = frozenset({"pilot-d5a6472d7ce14dd28f66a8659dda08af"})
 STAGES = ("plan", "queries", "discovery", "selection", "pdfs", "extraction", "analysis", "synthesis", "reports")
 
 
@@ -118,6 +121,9 @@ class Pilot(EvidenceStages):
     def _save(self, record):
         self.store.event("independent_pilot",self.ident,record)
         return self.store.put("independent_pilot",self.ident,VERSION,self.ident,record)
+
+    def _legacy_policy(self):
+        return LEGACY_FROZEN_PILOT if self.ident in FROZEN_LEGACY_PILOTS else None
 
     def _stage(self, name, status, *, scope=None, output=None, error=None):
         r=self.record();r["stages"][name]={"status":status,"scope_key":scope,"output":output,"error":error,"at":now()}
@@ -339,7 +345,7 @@ class Pilot(EvidenceStages):
         try:
             result=discover(r["topic"],r["keywords"],ManualQueries(r["queries"]),sources,self.store,
                 Options(r["year_from"],r["year_to"],r["candidate_limit"],r["expansion_seeds"],r["min_relevance"],
-                    retrieval_only=bool(self.evidence_options().get("relevance"))))
+                    retrieval_only=bool(self.evidence_options().get("relevance")),legacy_policy=self._legacy_policy()))
         except (ProcessingError,DiscoveryError,OSError,KeyboardInterrupt) as exc:
             self._stage("discovery","interrupted" if isinstance(exc,KeyboardInterrupt) else "failed",scope=scope,
                 error={"category":getattr(exc,"code","local_or_interrupted"),"message":"Successful operation checkpoints and request receipts remain preserved. No automatic retry."})
@@ -359,7 +365,7 @@ class Pilot(EvidenceStages):
             if value.get("output_sha256")!=signature([value["papers"],value["log"]]):raise ProcessingError("Discovery seed operation changed; expansion stopped.")
             if any(e.get("kind") in {"search","ssrn_search"} for e in value["log"]):papers.extend(paper_from_dict(p) for p in value["papers"])
         r=self.record();eligible=[p for p in papers if type(p.year) is int and r["year_from"]<=p.year<=r["year_to"]]
-        ranked=rank(deduplicate(eligible),r["topic"],r["keywords"])
+        ranked=rank(deduplicate(eligible),r["topic"],r["keywords"],legacy_policy=self._legacy_policy())
         return {paper_id(p) for p in [p for p in ranked if expansion_eligible(p,r["min_relevance"])][:r["expansion_seeds"]]}
 
     def select(self, ids, reason):
@@ -615,7 +621,7 @@ class Pilot(EvidenceStages):
             if not permitted("discovery"):return wait("discovery","requires_approval",self.preview("discovery"))
             self.discover(*approvals["discovery"])
             if not self._retrieved():return wait("discovery","failed_preserved_results_and_receipts")
-        if self.evidence_options().get("relevance") and self.record()["stages"].get("relevance",{}).get("status")!="completed":
+        if self.evidence_options().get("relevance") and self.relevance_state()!="current":
             if not self.record()["selected"]:
                 if not permitted("relevance"):return wait("relevance","requires_approval",self.preview("relevance"))
                 self.assess_relevance(*approvals["relevance"])

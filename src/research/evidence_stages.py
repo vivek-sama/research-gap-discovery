@@ -22,6 +22,7 @@ from processing.records import ProcessingError, digest, now, paper_from_dict, pa
 from research.model import JSONModel
 from research.pilot_control import MODEL, BoundedTransport, OperationSource
 from research.synthesis_quarantine import signature
+from research.fulltext_acquisition import immutable
 from verification import challenge as chal
 from verification import support as sup
 
@@ -72,8 +73,9 @@ class EvidenceStages:
         """Explicit opt-in for a pilot; it authorizes no request by itself."""
         record = self.record()
         merged = normalize_options({**(record.get("evidence_options") or {}), **options})
-        if merged["relevance"] and not (record.get("evidence_options") or {}).get("relevance") and record["selected"]:
-            raise ProcessingError("Relevance assessment must precede researcher selection; this selection is frozen.")
+        previous = record.get("evidence_options") or {}
+        if record["selected"] and (merged["relevance"], merged["constraints"]) != (previous.get("relevance", False), previous.get("constraints", [])) and (merged["relevance"] or previous.get("relevance")):
+            raise ProcessingError("Relevance settings must precede researcher selection; this selection is frozen. Prepare a new pilot to change them.")
         record["evidence_options"] = merged
         self._save(record)
         return merged
@@ -116,7 +118,42 @@ class EvidenceStages:
             self._stage(stage, "failed", scope=scope, error="Stage stopped; receipts preserved and no automatic retry occurs.")
             raise
         self._stage(stage, status, scope=scope, output=output, error=error)
+        if stage == "relevance":
+            # The stage slot holds only the current answer. Every result stays auditable here.
+            immutable(self.store, "relevance_assessment_run", self.ident, "relevance-run-history-v1", signature([scope, output]), {"scope_key": scope, "status": status, "completed_at": now(), "output": output})
         return output
+
+    def _stage_current(self, stage):
+        """True only when a finished stage was produced from exactly today's inputs."""
+        record = self.record()
+        value = record["stages"].get(stage, {})
+        if value.get("status") not in FINISHED or not isinstance(value.get("output"), (dict, list)):
+            return False
+        if stage == "relevance":
+            # Candidate lookups are frequent; rebuild the preview only when its inputs change.
+            basis = signature([record["topic"], record["keywords"], record["min_relevance"], record.get("evidence_options"), self._retrieved()])
+            if getattr(self, "_relevance_scope_memo", (None, None))[0] != basis:
+                try:
+                    self._relevance_scope_memo = (basis, self.preview(stage)["scope_key"])
+                except ProcessingError:
+                    return False
+            return value.get("scope_key") == self._relevance_scope_memo[1]
+        try:
+            return value.get("scope_key") == self.preview(stage)["scope_key"]
+        except ProcessingError:
+            return False
+
+    def relevance_state(self):
+        value = self.record()["stages"].get("relevance", {})
+        if value.get("status") not in FINISHED:
+            return "not_assessed"
+        if not self._stage_current("relevance"):
+            return "stale"
+        return "current" if value["status"] == "completed" else "partial"
+
+    def relevance_history(self):
+        from research.fulltext import artifacts
+        return [row for row in artifacts(self.store, "relevance_assessment_run") if row.get("paper_id") == self.ident]
 
     def _evidence_preview(self, stage):
         """Return (inputs, request_ceiling) for one evidence stage."""
@@ -164,9 +201,8 @@ class EvidenceStages:
 
     def assess_relevance(self, approval, ledger):
         """Attach provisional relevance judgments. Selection remains the researcher's."""
-        finished = self.record()["stages"].get("relevance", {})
-        if finished.get("status") == "completed":
-            return finished["output"]
+        if self.relevance_state() == "current":
+            return self.record()["stages"]["relevance"]["output"]
 
         def runner(model):
             record, options = self.record(), self.evidence_options()
@@ -182,8 +218,8 @@ class EvidenceStages:
         return self._run_model_stage("relevance", approval, ledger, runner)
 
     def _relevance_output(self):
-        stage = self.record()["stages"].get("relevance", {})
-        return stage["output"] if stage.get("status") in FINISHED and isinstance(stage.get("output"), dict) else None
+        """Only a judgment made from today's inputs may be offered for selection or reporting."""
+        return self.record()["stages"]["relevance"]["output"] if self._stage_current("relevance") else None
 
     def _discovery_output(self):
         """The discovery record a report should cite, including any relevance stage."""
@@ -193,7 +229,7 @@ class EvidenceStages:
         if not relevance:
             return discovery
         return {**deepcopy(discovery), "papers": relevance["papers"], "needs_relevance_review": relevance["needs_relevance_review"],
-                "relevance_assessment": relevance["report"], "relevance_status": "model_assessed"}
+                "relevance_assessment": relevance["report"], "relevance_status": "model_assessed" if relevance["report"]["status"] == "complete" else "model_assessment_incomplete"}
 
     # --- Novelty challenge -----------------------------------------------
 
@@ -257,7 +293,7 @@ class EvidenceStages:
         """Search with no year floor unless the researcher set an explicit constraint."""
         from research.independent_pilot import Capture, PreviewTransport, _metadata_shape
         previous = self.record()["stages"].get("verification_search", {})
-        if previous.get("status") == "completed":
+        if previous.get("status") == "completed" and self._stage_current("verification_search"):
             return previous["output"]
         gate = self._gate("verification_search", approval, ledger)
         scope, plans, record = gate.authority.preview["scope_key"], self._stage_output("verification_queries"), self.record()
@@ -298,7 +334,7 @@ class EvidenceStages:
         plans, searches, options = self._stage_output("verification_queries"), self._stage_output("verification_search"), self.evidence_options()
         work = []
         for cid, plan in plans.items():
-            sources = chal.select_studies(searches[cid], self.store, max_studies=options["max_studies"])
+            sources = chal.select_studies(searches[cid], self.store, max_studies=options["max_studies"], confirmed=self.record()["identities"])
             work.append((candidates[cid], plan, searches[cid], sources))
         return work
 
@@ -317,7 +353,7 @@ class EvidenceStages:
                     output[candidate["candidate_id"]] = chal.finalize(candidate, plan, search, sources, [], model=MODEL,
                         errors=[{"category": "not_attempted", "message": "An earlier assessment failed, so this one was not attempted."}])
                     continue
-                result = chal.assess_candidate(candidate, plan, search, self.store, model, max_studies=options["max_studies"])
+                result = chal.assess_candidate(candidate, plan, search, self.store, model, max_studies=options["max_studies"], confirmed=self.record()["identities"])
                 output[candidate["candidate_id"]] = result
                 stopped = bool(result["errors"])
             return ("partial" if stopped else "completed"), output, ({"message": "Some assessments failed; no judgment was recorded for them."} if stopped else None)
@@ -430,14 +466,14 @@ class EvidenceStages:
     def _advance_evidence(self, wait, permitted, approvals):
         """Pause at each separately approved evidence stage before the final report."""
         options = self.evidence_options()
-        if options.get("support") and self._stage_status("support_check") not in FINISHED:
+        if options.get("support") and not self._stage_current("support_check"):
             if not permitted("support_check"):
                 return wait("support_check", "requires_approval", self.preview("support_check"))
             self.check_statements(*approvals["support_check"])
         if not options.get("verification"):
             return None
         for stage, method in (("verification_queries", self.plan_challenges), ("verification_search", self.search_challenges)):
-            if self._stage_status(stage) not in FINISHED:
+            if not self._stage_current(stage):
                 if not permitted(stage):
                     return wait(stage, "requires_approval", self.preview(stage))
                 method(*approvals[stage])
@@ -493,7 +529,7 @@ class EvidenceStages:
     def check_statements(self, approval, ledger):
         """Ask a separate invocation whether cited evidence supports each statement."""
         finished = self.record()["stages"].get("support_check", {})
-        if finished.get("status") == "completed":
+        if finished.get("status") == "completed" and self._stage_current("support_check"):
             return finished["output"]
 
         def runner(model):
@@ -514,4 +550,4 @@ class EvidenceStages:
         options = self.evidence_options()
         if not options:
             return {}
-        return {"evidence_options": options, "evidence_stages": {s: {k: v for k, v in self.record()["stages"].get(s, {"status": "not_started"}).items() if k != "output"} for s in self.EVIDENCE_STAGES}}
+        return {"evidence_options": options, **({"relevance_state": self.relevance_state()} if options.get("relevance") else {}), "evidence_stages": {s: {k: v for k, v in self.record()["stages"].get(s, {"status": "not_started"}).items() if k != "output"} for s in self.EVIDENCE_STAGES}}

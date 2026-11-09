@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from discovery.models import Paper
-from discovery.ranking import AI, STOP, VC, contains, rank
+from discovery.ranking import AI, LEGACY_FROZEN_PILOT, STOP, VC, contains, rank
 from discovery.relevance import POSITIVE, RelevanceAssessor, partition
 from processing.records import ProcessingStore, paper_id
 from verification import challenge as chal
@@ -56,7 +56,7 @@ def baseline_score(paper, topic, keywords=()):
     need_ai = contains(lower, "artificial intelligence") or contains(lower, "ai")
     need_vc = contains(lower, "venture capital") or contains(lower, "vc")
     if need_ai and need_vc:
-        return rank([paper], topic, keywords)[0].relevance_score
+        return rank([paper], topic, keywords, legacy_policy=LEGACY_FROZEN_PILOT)[0].relevance_score
     terms = sorted(set(re.findall(r"\w+", " ".join([topic, *keywords]).casefold())) - STOP)
     title = " ".join(re.findall(r"\w+", paper.title.casefold()))
     text = title + " " + " ".join(re.findall(r"\w+", (paper.abstract or "").casefold()))
@@ -153,6 +153,7 @@ class _ScriptedChallenge:
             s = self.rows[item["title"]]["scripted"]
             entries.append({"ref": item["ref"], "relationship": s["relationship"], "same_outcome": s["same_outcome"],
                             "same_population_or_setting": s["same_population_or_setting"], "rationale": s["rationale"],
+                            "scope_checks": s.get("scope_checks", [{"dimension": "outcome", "question_constraint": "the outcome the question names", "study_scope": "the outcome the study measures", "alignment": "same"}]),
                             "evidence": [{"quote": s["quote"], "page_number": s["page"]}]})
         return {"assessments": entries}
 
@@ -205,7 +206,7 @@ def run_novelty(data=None):
                 row["matched"] = False
             output["cases"].append(row)
     cases = output["cases"]
-    addressed = {"substantially_addressed", "likely_addressed_fulltext_required", "partially_addressed"}
+    addressed = {"substantially_addressed", "likely_addressed_scope_confirmation_required", "likely_addressed_fulltext_required", "partially_addressed"}
     output["summary"] = {"cases": len(cases), "matched_expected": sum(c["matched"] for c in cases),
         "real_derived_cases": sum(c["origin"] == "real_derived" for c in cases), "synthetic_cases": sum(c["origin"] == "synthetic" for c in cases),
         "baseline_status_counts": {s: sum(c["baseline_a745f88_status"] == s for c in cases) for s in sorted({c["baseline_a745f88_status"] for c in cases})},

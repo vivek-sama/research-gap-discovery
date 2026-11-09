@@ -12,6 +12,7 @@ selects a paper for analysis; researcher selection stays a separate step.
 import hashlib
 import json
 import re
+import unicodedata
 
 from .models import DiscoveryError, normalized_title
 
@@ -72,6 +73,17 @@ def _key(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
 
 
+def _canonical(text):
+    return " ".join(unicodedata.normalize("NFKC", text or "").split())
+
+
+def input_fingerprint(paper, topic, keywords, constraints, model):
+    """Identifies everything that can change a judgment. Equivalent spacing and ordering do not."""
+    from processing.records import paper_id
+    return _key(VERSION, PROMPT_VERSION, _key(INSTRUCTION, SCHEMA), model, _canonical(topic), sorted({_canonical(k) for k in keywords}), sorted({_canonical(c) for c in constraints}),
+                paper_id(paper), _canonical(paper.title), _canonical(paper.abstract), paper.year, [_canonical(v) for v in list(paper.venues)[:3]])
+
+
 def metadata_status(paper):
     """Deterministic record check. It says what can be judged, never that a paper fits."""
     if NON_RESEARCH.search(paper.title or ""):
@@ -94,7 +106,8 @@ def _record(paper, topic, keywords, constraints, *, score, classification, expla
             "relevance_score": round(float(score), 4), "classification": classification, "explanation": explanation,
             "assessment_origin": origin, "uncertainty_status": status, "topic": topic, "keywords": list(keywords),
             "constraints": list(constraints), "metadata_used": metadata_used(paper), "dimensions": dimensions or {},
-            "consistency_flags": list(flags), "model_reported": reported, "researcher_selection_required": True}
+            "consistency_flags": list(flags), "model_reported": reported, "researcher_selection_required": True,
+            "semantic_assessment_performed": origin == "model"}
 
 
 def not_assessed(paper, topic, keywords=(), constraints=(), *, status=NOT_ASSESSED, explanation=None, prior=0.0, flags=()):
@@ -197,11 +210,16 @@ class RelevanceAssessor:
         return getattr(self.model, "model", None)
 
     def _cache_key(self, paper, topic, keywords, constraints):
-        return _key(VERSION, PROMPT_VERSION, self.model_name, topic, list(keywords), list(constraints), paper.title, paper.abstract)
+        return input_fingerprint(paper, topic, keywords, constraints, self.model_name)
+
+    @staticmethod
+    def _valid_cached(record, key):
+        return (isinstance(record, dict) and record.get("input_fingerprint") == key and record.get("version") == VERSION and record.get("prompt_version") == PROMPT_VERSION
+                and record.get("classification") in CLASSIFICATIONS and isinstance(record.get("relevance_score"), (int, float)) and 0 <= record["relevance_score"] <= 1)
 
     def plan(self, papers, topic, keywords=(), constraints=()):
         """Separate work that needs no model from the exact batches that do."""
-        ready, pending, limited = {}, [], []
+        ready, pending, limited, invalid = {}, [], [], []
         for paper in papers:
             if metadata_status(paper) == "non_research_record":
                 ready[id(paper)] = _record(paper, topic, keywords, constraints, score=0, classification="irrelevant",
@@ -212,14 +230,19 @@ class RelevanceAssessor:
             if self.store:
                 key = self._cache_key(paper, topic, keywords, constraints)
                 cached = self.store.get("relevance_assessment", key, VERSION, key)
-            if cached:
+            if cached and not self._valid_cached(cached, key):
+                # Never replaced by a hidden model call; the entry stays for inspection.
+                invalid.append(paper)
+                ready[id(paper)] = not_assessed(paper, topic, keywords, constraints, status="invalid_cached_assessment",
+                    explanation="A saved relevance judgment failed validation, so it was not used and no new judgment was requested.")
+            elif cached:
                 ready[id(paper)] = {**cached, "cache_hit": True}
             elif len(pending) < self.max_papers:
                 pending.append(paper)
             else:
                 limited.append(paper)
         batches = [pending[i:i + self.batch_size] for i in range(0, len(pending), self.batch_size)]
-        return {"ready": ready, "batches": batches, "limited": limited}
+        return {"ready": ready, "batches": batches, "limited": limited, "invalid": invalid}
 
     @staticmethod
     def request(batch, topic, keywords=(), constraints=()):
@@ -234,7 +257,8 @@ class RelevanceAssessor:
         from processing.records import ProcessingError
         papers, keywords, constraints = list(papers), list(keywords), list(constraints)
         plan = self.plan(papers, topic, keywords, constraints)
-        results, errors, sent = dict(plan["ready"]), [], 0
+        results, sent = dict(plan["ready"]), 0
+        errors = [{"category": "invalid_cached_assessment", "message": "A saved relevance judgment failed validation and was not used."} for _ in plan["invalid"]]
         stopped = False
         for batch in plan["batches"]:
             if stopped:
@@ -272,10 +296,10 @@ class RelevanceAssessor:
                         explanation="The model returned more than one judgment for this paper, so none is recorded.")
                     continue
                 assessment = _validated(raw, paper, topic, keywords, constraints, self.model_name)
+                assessment["input_fingerprint"] = self._cache_key(paper, topic, keywords, constraints)
                 results[id(paper)] = assessment
                 if self.store and assessment["uncertainty_status"] not in {"malformed_model_output"}:
-                    key = self._cache_key(paper, topic, keywords, constraints)
-                    self.store.put("relevance_assessment", key, VERSION, key, assessment)
+                    self.store.put("relevance_assessment", assessment["input_fingerprint"], VERSION, assessment["input_fingerprint"], assessment)
             for ref, paper in refs.items():
                 if id(paper) not in results:
                     results[id(paper)] = not_assessed(paper, topic, keywords, constraints, status="malformed_model_output",

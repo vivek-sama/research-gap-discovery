@@ -95,7 +95,7 @@ def literature_records(discovery, analyses, verification):
 
 def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(), verification_approved=False,
               max_verify=5, synthetic=False, refresh=False, exploratory_result=None, exploratory_catalog=None,
-              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None, statement_support=None):
+              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None, statement_support=None, confirmed_identities=None):
     started = time.perf_counter()
     if not isinstance(topic, str) or not topic.strip() or not 0 <= max_verify <= 15:
         raise ProcessingError("Provide a topic and a verification limit between zero and fifteen.")
@@ -129,12 +129,12 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
                 queries=candidate["verification_queries"] or None,
                 approved=verification_approved and index < max_verify and not rejected,
-                refresh=refresh, cache_store=verification_cache_store)
+                refresh=refresh, cache_store=verification_cache_store, confirmed_identities=confirmed_identities)
         elif existing and not verification_approved:
             verification[candidate["candidate_id"]] = {**existing, "cache_hit": True}
         elif index < max_verify and not rejected and candidate["adequately_supported"]:
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
-                approved=verification_approved, refresh=refresh)
+                approved=verification_approved, refresh=refresh, confirmed_identities=confirmed_identities)
         else:
             verification[candidate["candidate_id"]] = verify(candidate, store)
     support_by_owner = summarize_by_owner(statement_support) if statement_support else None

@@ -29,6 +29,7 @@ class Options:
     expansion_seeds: int = 3
     min_relevance: float = 0.6
     retrieval_only: bool = False
+    legacy_policy: str | None = None
 
     def __post_init__(self):
         if not 2020 <= self.start_year <= self.end_year <= datetime.now(timezone.utc).year:
@@ -73,7 +74,7 @@ def discover(topic, keywords, generator, sources, store, options=Options(), *, a
 
     def select():
         eligible = [p for p in candidates if type(p.year) is int and options.start_year <= p.year <= options.end_year]
-        return rank(deduplicate(eligible), topic, keywords)
+        return rank(deduplicate(eligible), topic, keywords, legacy_policy=options.legacy_policy)
 
     initial = select()
     # Snapshot only original, relevant search hits. Expansion hits never become seeds.
@@ -91,7 +92,7 @@ def discover(topic, keywords, generator, sources, store, options=Options(), *, a
         ranked = ordered[:RETRIEVAL_LIMIT]
         selected, review, excluded = partition(ranked, options.min_relevance, options.max_papers)
         ranked = [*selected, *review, *excluded]
-        relevance_status = "model_assessed"
+        relevance_status = "model_assessed" if assessment_report["status"] == "complete" else "model_assessment_incomplete"
     elif options.retrieval_only:
         ranked = retrieval_order(ranked)[:RETRIEVAL_LIMIT]
         selected = list(ranked)
@@ -156,6 +157,8 @@ def discover(topic, keywords, generator, sources, store, options=Options(), *, a
                       needs_relevance_review=[p.to_dict() for p in review])
         result["limitations"][1] = ("Relevance judgments are provisional and require researcher review; scores are not probabilities."
                                     if relevance_status == "model_assessed" else
+                                    "Some papers received no semantic judgment and remain in researcher review; keyword overlap was not substituted."
+                                    if relevance_status == "model_assessment_incomplete" else
                                     "Relevance has not been assessed; papers are in retrieval order and keyword overlap is not a relevance judgment.")
         if assessment_report is not None:
             result["relevance_assessment"] = assessment_report

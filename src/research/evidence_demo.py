@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from processing.records import ProcessingStore, paper_from_dict, paper_id
+from processing.records import ProcessingError, ProcessingStore, paper_from_dict, paper_id
 from research.demo import synthetic_pdf
 from research.independent_pilot import Pilot
 from research.pilot_demo import SENTENCES, TOPIC, FakeProviders, Response, mark_synthetic_candidates, provider, synthetic_approval
@@ -58,7 +58,8 @@ class EvidenceProviders(FakeProviders):
     def challenge_assessment(self, payload):
         rows = []
         for study in payload["studies"]:
-            base = {"ref": study["ref"], "same_population_or_setting": "yes", "rationale": "SYNTHETIC mocked assessment."}
+            base = {"ref": study["ref"], "same_population_or_setting": "yes", "rationale": "SYNTHETIC mocked assessment.",
+                    "scope_checks": [{"dimension": "outcome", "question_constraint": "sensor generalization", "study_scope": "sensor generalization", "alignment": "same"}]}
             if study["title"] == OLDER_TITLE:
                 if study.get("pages"):
                     rows.append({**base, "relationship": "direct_answer", "same_outcome": "yes", "evidence": [{"quote": "soil sensor readings generalized", "page_number": study["pages"][0]["page_number"]}]})
@@ -68,6 +69,9 @@ class EvidenceProviders(FakeProviders):
                 words = (study.get("abstract") or "").split()
                 rows.append({**base, "relationship": "related", "same_outcome": "no", "evidence": [{"quote": " ".join(words[:5]) or "none", "page_number": 0}]})
         return {"assessments": rows}
+
+    def challenge_rows(self):
+        return [older_row(), *self.metadata()[:3]]
 
     def statement_judgments(self, payload):
         rows = []
@@ -110,7 +114,7 @@ class EvidenceProviders(FakeProviders):
             if "search" in parse_qs(url.query) and self.challenge_searches is not None and "from_publication_date" not in filters:
                 self.calls.append({"host": url.hostname, "body": None})
                 self.challenge_searches.append(request.full_url)
-                return Response(json.dumps({"results": [older_row(), *self.metadata()[:3]]}).encode())
+                return Response(json.dumps({"results": self.challenge_rows()}).encode())
         return super().__call__(request, **kw)
 
 
@@ -154,6 +158,159 @@ def _connection(content):
     return Connection
 
 
+INTEGRITY_SCOPE = "arid smallholder plots"
+FILLER = " SYNTHETIC filler text so that extraction reports a complete page of readable material for this fixture document." * 3
+WRONG_PDF_TITLE = "SYNTHETIC sensor calibration trial recorded against a mismatched PDF"
+POPULATION_TITLE = "SYNTHETIC temperate research-station sensor generalization study"
+EXACT_TITLE = "SYNTHETIC arid smallholder sensor generalization study"
+TRAP_TITLE = "SYNTHETIC soil moisture sensor reliability in collectible hobby gardening kit resale field plots"
+PASSAGE = "Sensor readings generalized across the independent plots examined."
+
+
+def _row(index, title, abstract):
+    words = {}
+    for position, word in enumerate(abstract.split()):
+        words.setdefault(word, []).append(position)
+    return {"id": f"https://openalex.org/W{950 + index}", "display_name": title, "publication_year": 2016 + index, "doi": f"https://doi.org/10.9999/synthetic-integrity-{index}", "type": "article",
+            "authorships": [{"author": {"display_name": "Synthetic Integrity Author"}}], "abstract_inverted_index": words,
+            "primary_location": {"source": {"display_name": "SYNTHETIC journal", "type": "journal"}}, "referenced_works": []}
+
+
+class IntegrityProviders(EvidenceProviders):
+    """Canned replies containing deliberate traps. A reply is never evidence of model quality."""
+
+    def metadata(self):
+        return [*super().metadata(), {**_row(9, TRAP_TITLE, "SYNTHETIC soil moisture sensor reliability words describe resale prices of collectible hobby gardening kits."), "publication_year": 2024}]
+
+    def challenge_rows(self):
+        return [_row(0, WRONG_PDF_TITLE, "SYNTHETIC metadata for a sensor calibration trial."), _row(1, POPULATION_TITLE, "SYNTHETIC temperate station study of sensor generalization."),
+                _row(2, EXACT_TITLE, "SYNTHETIC arid smallholder study of sensor generalization."), _row(3, "SYNTHETIC adjacent soil chemistry survey", "SYNTHETIC survey of soil chemistry without sensors.")]
+
+    def relevance(self, payload):
+        rows = []
+        for row in payload["papers"]:
+            trap = "collectible" in row["title"]
+            rows.append({"ref": row["ref"], "domain_match": "different_domain" if trap else "same_domain", "intent_match": "none" if trap else "direct", "method_relevance": "none" if trap else "direct",
+                         "lexical_overlap_only": trap, "classification": "irrelevant" if trap else "relevant", "score": 6 if trap else 77, "explanation": "SYNTHETIC mocked relevance judgment."})
+        return {"assessments": rows}
+
+    def challenge_assessment(self, payload):
+        question, rows = payload["research_question"], []
+        for study in payload["studies"]:
+            base = {"ref": study["ref"], "rationale": "SYNTHETIC mocked assessment asserting that this study answers the question.", "same_outcome": "yes", "same_population_or_setting": "yes"}
+            outcome = {"dimension": "outcome", "question_constraint": "sensor generalization", "study_scope": "sensor generalization", "alignment": "same"}
+            same = {"dimension": "population", "question_constraint": INTEGRITY_SCOPE, "study_scope": INTEGRITY_SCOPE, "alignment": "same"}
+            quote = [{"quote": "Sensor readings generalized", "page_number": study["pages"][0]["page_number"]}] if study.get("pages") else [{"quote": " ".join((study.get("abstract") or "none").split()[:5]), "page_number": 0}]
+            relationship, checks = "related", [outcome]
+            if "direction 0" in question and study["title"] == WRONG_PDF_TITLE:
+                relationship, checks = "direct_answer", [outcome, same]
+            elif "direction 1" in question and study["title"] == POPULATION_TITLE:
+                relationship, base["same_population_or_setting"] = "direct_answer", "no"
+                checks = [outcome, {"dimension": "population", "question_constraint": INTEGRITY_SCOPE, "study_scope": "temperate research stations", "alignment": "different"}]
+            elif "direction 2" in question and study["title"] == EXACT_TITLE:
+                relationship, checks = "direct_answer", [outcome, same]
+            if relationship == "related":
+                base["same_outcome"] = "no"
+            rows.append({**base, "relationship": relationship, "scope_checks": checks, "evidence": quote})
+        return {"assessments": rows}
+
+    def __call__(self, request, **kw):
+        response = super().__call__(request, **kw)
+        if urlsplit(request.full_url).hostname == "generativelanguage.googleapis.com":
+            outer = json.loads(response.getvalue())
+            value = json.loads(outer["candidates"][0]["content"]["parts"][0]["text"])
+            if isinstance(value, dict) and "opportunities" in value:
+                for index, row in enumerate(value["opportunities"]):
+                    row["question"] = f"SYNTHETIC do soil moisture sensors generalize to {INTEGRITY_SCOPE} (direction {index})?"
+                return Response(json.dumps(provider(value)).encode())
+            response.seek(0)
+        return response
+
+
+def _seed_integrity_sources(store, folder, providers):
+    """Place prior local documents: one wrong and analyzed, two authenticated. No download occurs."""
+    from analysis.paper import PaperAnalyzer
+    from discovery.clients import openalex_paper
+    from extraction.reader import Extractor
+    from processing.acquisition import Acquirer
+    from research.demo import FixturePaperTransport
+    from research.fulltext import inspect_identity
+    from research.fulltext_acquisition import save_identity
+    rows = providers.challenge_rows()
+    def ingest(row, text):
+        paper = openalex_paper(row)
+        path = folder / (paper_id(paper) + "-source.pdf")
+        content = synthetic_pdf(text + FILLER)
+        path.write_bytes(content)
+        acquired = Acquirer(store).import_pdf(paper, path)
+        return paper, content, acquired, Extractor(store, engine="pypdf").extract(paper, acquired)
+    wrong, _, _, extraction = ingest(rows[0], "SYNTHETIC unrelated agricultural invoice archive. " + PASSAGE)
+    evidence = [{"quote": PASSAGE, "page_number": 1}]
+    analysis = {"research_objective": {"text": "SYNTHETIC", "evidence": evidence}, "main_findings": [{"text": PASSAGE, "evidence": evidence}], "limitations": [], "future_research": [], "gaps": []}
+    PaperAnalyzer(store, FixturePaperTransport([analysis]), "k", "gemini-synthetic-fixture").analyze(wrong, extraction, approved=True, free_tier_confirmed=True, submission_authorized=True)
+    for row, title in ((rows[1], POPULATION_TITLE), (rows[2], EXACT_TITLE)):
+        paper, content, _, _ = None, None, None, None
+        paper, content, _, _ = ingest(row, f"{title} Synthetic Integrity Author {row['doi'].removeprefix('https://doi.org/')} {PASSAGE}")
+        save_identity(store, paper, inspect_identity(content, paper))
+    return {"wrong_pdf_paper_id": paper_id(wrong)}
+
+
+def run_integrity_demo(output_root):
+    """Topic to report through production stages, with four deliberate integrity traps."""
+    from research.synthesis_quarantine import signature
+    folder = Path(output_root) / ("integrity-demo-" + uuid4().hex[:10])
+    folder.mkdir(parents=True, exist_ok=False)
+    store = ProcessingStore(folder / "data/discovery.sqlite3", folder / "data")
+    fake = IntegrityProviders()
+    options = {"relevance": True, "verification": True, "support": True, "constraints": [], "max_candidates": 3}
+    pilot = Pilot.create(store, TOPIC, queries=["soil moisture sensor reliability field plots"], synthetic=True, opener=fake, mocked=True, extraction_engine="pypdf", reports_dir=folder / "reports", evidence_options=options)
+    approval = lambda stage: synthetic_approval(pilot, stage, folder)
+    pilot.discover(*approval("discovery")); mark_synthetic_candidates(pilot)
+    first = pilot.assess_relevance(*approval("relevance"))
+    requests_before = len(fake.evidence_requests)
+    pilot.configure_evidence(constraints=["SYNTHETIC field-deployed sensors only"])
+    stale = {"state_after_input_change": pilot.relevance_state(), "candidates_offered": len(pilot.candidates()), "model_requests_triggered": len(fake.evidence_requests) - requests_before}
+    try:
+        pilot.select(["paper-a", "paper-b"], "SYNTHETIC attempted selection from a stale assessment.")
+        stale["selection_refused"] = False
+    except ProcessingError:
+        stale["selection_refused"] = True
+    second = pilot.assess_relevance(*approval("relevance"))
+    stale.update(reassessed_with_new_approval=second["report"]["constraints"], original_assessment_preserved=pilot.relevance_history()[0]["output"] == first)
+    trap = next(p for p in second["excluded"] if p["title"] == TRAP_TITLE)
+    ids = [paper_id(paper_from_dict(p)) for p in pilot.candidates()][:2]
+    pilot.select(ids, "SYNTHETIC mocked researcher selection; software demonstration only.")
+    for pid in ids:
+        path = folder / (pid + ".pdf")
+        path.write_bytes(synthetic_pdf("SYNTHETIC DOCUMENT. " + " ".join(SENTENCES)))
+        pilot.import_pdf(pid, path, confirm_identity=True, confirm_permitted=True)
+    pilot.extract()
+    pilot.analyze(*approval("analysis"))
+    pilot.synthesize(*approval("synthesis"))
+    seeded = _seed_integrity_sources(store, folder, fake)
+    synthesis_before = signature(pilot._synthesis_packet())
+    support = pilot.check_statements(*approval("support_check"))
+    pilot.plan_challenges(*approval("verification_queries")); pilot.search_challenges(*approval("verification_search"))
+    results = pilot.assess_challenges(*approval("verification_assessment"))
+    files = pilot.report()
+    by_question = {r["question"].rsplit("(", 1)[1].rstrip(")?"): r for r in results.values()}
+    def study(direction, title):
+        return next(a for a in by_question[direction]["assessments"] if a["paper_title"] == title)
+    wrong, population, exact = study("direction 0", WRONG_PDF_TITLE), study("direction 1", POPULATION_TITLE), study("direction 2", EXACT_TITLE)
+    html = Path(files["html"]).read_text(encoding="utf-8")
+    summary = {"notice": "SYNTHETIC SOFTWARE DEMONSTRATION with deliberate traps. Every provider reply is canned. Nothing here is an academic finding.", "topic": pilot.record()["topic"], "external_requests": 0,
+        "misleading_keyword_overlap": {"title": trap["title"], "classification": trap["relevance_category"], "selectable": trap["title"] in {p["title"] for p in pilot.candidates()}},
+        "changed_relevance_inputs": stale,
+        "researcher_selection": pilot.record()["selection_reason"],
+        "incorrect_pdf_identity": {"question": by_question["direction 0"]["question"], "model_relationship": wrong["model_relationship"], "evidence_tier": wrong["evidence_tier"], "pdf_identity": wrong["evidence_states"]["pdf_identity"], "quotation_retained": wrong["evidence"][0]["quote"], "status": by_question["direction 0"]["status"]},
+        "material_population_mismatch": {"question": by_question["direction 1"]["question"], "model_relationship": population["model_relationship"], "effective_relationship": population["relationship"], "evidence_tier": population["evidence_tier"], "flags": population["flags"], "status": by_question["direction 1"]["status"]},
+        "positive_control_exact_scope": {"model_relationship": exact["model_relationship"], "evidence_tier": exact["evidence_tier"], "pdf_identity": exact["evidence_states"]["pdf_identity"], "status": by_question["direction 2"]["status"]},
+        "statement_support_counts": support["counts"], "synthesis_unchanged_by_later_stages": signature(pilot._synthesis_packet()) == synthesis_before,
+        "report_shows_unconfirmed_identity": "Full text with unconfirmed identity" in html, "human_academic_approval": "pending", "researcher_approved": pilot.summary()["researcher_approved"], "report_files": files, "seeded": seeded}
+    (folder / "integrity-demo-summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
 def run_demo(output_root):
     """Topic to report using production stages. Every provider reply here is canned."""
     folder = Path(output_root) / ("evidence-demo-" + uuid4().hex[:12])
@@ -182,8 +339,9 @@ def run_demo(output_root):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Offline, fully mocked demonstration of relevance, literature challenge and statement support.")
     parser.add_argument("--output-root", required=True, help="A new folder is created inside this directory. Never point it at real pilot data.")
+    parser.add_argument("--integrity", action="store_true", help="Run the demonstration containing deliberate identity, relevance, keyword and scope traps.")
     args = parser.parse_args(argv)
-    print(json.dumps(run_demo(Path(args.output_root)), indent=2))
+    print(json.dumps((run_integrity_demo if args.integrity else run_demo)(Path(args.output_root)), indent=2))
     return 0
 
 

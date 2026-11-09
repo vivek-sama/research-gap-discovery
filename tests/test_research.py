@@ -52,10 +52,14 @@ class ResearchTest(unittest.TestCase):
     def sources(self):
         return [FixtureSource("openalex", self.papers[3]), FixtureSource("semantic_scholar", self.papers[3])]
 
+    def confirmed(self):
+        """The researcher-confirmation path these synthetic PDFs use; each binds one exact hash."""
+        return {paper_id(p): a["content_hash"] for p, a in zip(self.papers, self.analyses)}
+
     def run_record(self):
         return build_run("Synthetic AI/VC", self.store, self.analyses[:3],
             discovery={"papers": [p.to_dict() for p in self.papers[:3]], "counts": {"raw_hits": 3, "unique_in_year_range": 3}},
-            model=self.model, sources=self.sources(), verification_approved=True, max_verify=2, synthetic=True)
+            model=self.model, sources=self.sources(), verification_approved=True, max_verify=2, synthetic=True, confirmed_identities=self.confirmed())
 
 
 class SynthesisTests(ResearchTest):
@@ -170,14 +174,14 @@ class SynthesisTests(ResearchTest):
 
 class VerificationTests(ResearchTest):
     def test_full_text_answer_can_classify_already_addressed(self):
-        result = verify(self.candidate(), self.store, self.sources(), model=self.model, approved=True)
+        result = verify(self.candidate(), self.store, self.sources(), model=self.model, approved=True, confirmed_identities=self.confirmed())
         self.assertEqual(result["status"], "already_addressed")
         self.assertEqual(result["coverage"]["completed"], 6)
         self.assertFalse(result["assessments"][0]["provisional"])
 
     def test_partial_answer_remains_partial(self):
         candidate = self.synthesis()["candidates"][1]
-        result = verify(candidate, self.store, self.sources(), model=self.model, approved=True)
+        result = verify(candidate, self.store, self.sources(), model=self.model, approved=True, confirmed_identities=self.confirmed())
         self.assertEqual(result["status"], "partially_addressed")
 
     def test_abstract_only_direct_answer_is_provisional_and_uncertain(self):
@@ -481,7 +485,9 @@ class StorageLayoutAndIntegrationTests(ResearchTest):
         records = list(self.store.local_path("research-runs").glob("*.json"))
         run = json.loads(records[0].read_text(encoding="utf-8"))
         self.assertEqual(run["metrics"]["candidate_gaps"], 2)
-        self.assertEqual(run["metrics"]["already_addressed_candidates"], 1)
+        # The answering study's PDF was never confirmed in this run, so it cannot settle a question.
+        self.assertEqual(run["metrics"]["already_addressed_candidates"], 0)
+        self.assertEqual({a["scope"] for v in run["verification"].values() for a in v["assessments"]}, {"unconfirmed_pdf_text"})
     def test_layout_flags_repeated_headers_without_removing_source(self):
         text = "Repeated journal header line\n\nLeft text            Right text\nEquation = 4\n"
         pages = [{"page_number": n, "text": text, "warnings": []} for n in (1, 2)]

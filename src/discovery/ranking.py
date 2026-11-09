@@ -195,20 +195,26 @@ def classify(title, abstract):
     return "unrelated", ["No meaningful venture or financial-decision context found in metadata"]
 
 
-def rank(papers, topic, keywords=()):
+LEGACY_FROZEN_PILOT = "frozen-five-paper-pilot-lexical-v1"
+
+
+def rank(papers, topic, keywords=(), *, legacy_policy=None):
     """Order retrieval results.
 
-    Only the original pilot's exact AI-and-VC topic keeps its legacy lexical rules,
-    so that pilot's saved results stay reproducible. Every other topic receives
-    retrieval ordering with an explicit "not assessed" status: word overlap cannot
-    tell a trading-card paper from a trading-strategy paper, so it may not stand
-    in for relevance. RelevanceAssessor supplies the judgment for any topic.
+    Every run receives retrieval ordering with an explicit "not assessed" status:
+    word overlap cannot tell a trading-card paper from a trading-strategy paper, so
+    it may not stand in for relevance. RelevanceAssessor supplies that judgment.
+
+    The historical lexical rules run only when a caller passes LEGACY_FROZEN_PILOT.
+    The pilot grants that for one named frozen run. A topic string never selects it.
     """
+    if legacy_policy not in {None, LEGACY_FROZEN_PILOT}:
+        raise ValueError("Unknown relevance policy.")
     topic_lower = topic.casefold()
     require_ai = contains(topic_lower, "artificial intelligence") or contains(topic_lower, "ai")
     require_vc = contains(topic_lower, "venture capital") or contains(topic_lower, "vc")
     terms = sorted(set(re.findall(r"\w+", " ".join([topic, *keywords]).casefold())) - STOP)
-    legacy_rules = require_ai and require_vc
+    legacy_rules = legacy_policy == LEGACY_FROZEN_PILOT and require_ai and require_vc
 
     for paper in papers:
         title = " ".join(re.findall(r"\w+", paper.title.casefold()))

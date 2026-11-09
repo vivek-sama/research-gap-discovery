@@ -16,7 +16,7 @@ from analysis.schema import validate_response
 from discovery.models import DiscoveryError, Paper
 from discovery.pipeline import Options, discover
 from discovery.queries import ManualQueries
-from discovery.ranking import rank
+from discovery.ranking import LEGACY_FROZEN_PILOT, rank as _rank
 from discovery.transport import Transport
 from extraction.reader import Extractor, column_order, pdf_engine
 from processing.__main__ import load_papers, main
@@ -46,6 +46,11 @@ def gemini(value=None, finish="STOP", raw=None):
 
 def public_dns(host, port, **kwargs):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+
+
+def rank(papers, topic, keywords=()):
+    """These tests cover the historical rules, which run only under the frozen-pilot policy."""
+    return _rank(papers, topic, keywords, legacy_policy=LEGACY_FROZEN_PILOT)
 
 
 class Response(BytesIO):
@@ -124,7 +129,7 @@ class RelevanceDirectionTests(unittest.TestCase):
         store.save.side_effect = lambda value: value
         source.name, source.log = "mock", []
         source.search.return_value = [Paper("Traditional Venture Capital Financing", 2022)]
-        record = discover("Artificial Intelligence in Venture Capital", [], ManualQueries(["AI venture capital"]), [source], store, Options(expansion_seeds=0))
+        record = discover("Artificial Intelligence in Venture Capital", [], ManualQueries(["AI venture capital"]), [source], store, Options(expansion_seeds=0, legacy_policy=LEGACY_FROZEN_PILOT))
         self.assertEqual(len(record["background_papers"]), 1)
         self.assertEqual(record["papers"], [])
 

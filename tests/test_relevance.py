@@ -78,8 +78,9 @@ class DefectReproductionTests(unittest.TestCase):
         self.assertEqual(result["relevance_status"], "retrieval_only_not_assessed")
 
     def test_ai_and_vc_pilot_topic_keeps_its_exact_legacy_scores(self):
+        from discovery.ranking import LEGACY_FROZEN_PILOT
         value = paper("Machine Learning in Venture Capital", "Startup screening and algorithmic deal selection.")
-        rank([value], "Artificial Intelligence in Venture Capital")
+        rank([value], "Artificial Intelligence in Venture Capital", legacy_policy=LEGACY_FROZEN_PILOT)
         self.assertGreaterEqual(value.relevance_score, 0.6)
         self.assertIsNone(value.relevance_assessment)
         self.assertNotIn("relevance_assessment", value.to_dict())
