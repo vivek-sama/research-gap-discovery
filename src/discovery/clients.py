@@ -175,7 +175,9 @@ class OpenAlex(Source):
 
     @property
     def years(self):
-        return f"from_publication_date:{self.start_year}-01-01,to_publication_date:{self.end_year}-12-31"
+        # start_year=None means no lower bound; novelty checks must reach older literature.
+        lower = f"from_publication_date:{self.start_year}-01-01," if self.start_year else ""
+        return f"{lower}to_publication_date:{self.end_year}-12-31"
 
     def search(self, query):
         return self.fetch({"search": query, "filter": self.years}, {"kind": "search", "query": query})
@@ -247,7 +249,7 @@ class SemanticScholar(Source):
         return self.parse(payload, "data", semantic_paper, event, nested)
 
     def search(self, query):
-        return self.fetch("/search", {"query": query, "year": f"{self.start_year}-{self.end_year}", "limit": self.limit},
+        return self.fetch("/search", {"query": query, "year": f"{self.start_year or ''}-{self.end_year}", "limit": self.limit},
                           {"kind": "search", "query": query})
 
     def related(self, paper, direction):

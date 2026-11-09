@@ -240,13 +240,16 @@ class VerificationTests(ResearchTest):
         model.generate.assert_not_called()
         source.search.assert_not_called()
 
-    def test_ssrn_searches_and_year_filtering_and_deduplication(self):
+    def test_ssrn_searches_keep_older_studies_unless_a_date_constraint_is_explicit(self):
         source = self.sources()[0]
-        old = Paper("Older answering source", 2018)
+        old = Paper("Older answering source", 2018, doi="10.9999/synthetic-older-study")
         source.search = Mock(return_value=[self.papers[3], self.papers[3], old])
         result = verify(self.candidate(), self.store, [source], queries=["counter search"], approved=True)
-        self.assertEqual(len(result["papers"]), 1)
+        self.assertEqual({p["title"] for p in result["papers"]}, {self.papers[3].title, "Older answering source"})
         self.assertTrue(any(e["kind"] == "ssrn_search" for e in result["coverage"]["operations"]))
+        constrained = verify(self.candidate(), self.store, [source], queries=["counter search"], approved=True, date_constraint={"from": 2020}, refresh=True)
+        self.assertEqual([p["title"] for p in constrained["papers"]], [self.papers[3].title])
+        self.assertEqual(constrained["coverage"]["date_constraint"], {"from": 2020, "to": None})
 
     def test_verification_cache_reuse_and_refresh_preserve_attempt_history(self):
         sources = self.sources()

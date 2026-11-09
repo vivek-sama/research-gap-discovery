@@ -18,7 +18,15 @@ SCORE_LABELS = {"academic_importance": "Academic importance", "evidence_strength
                 "apparent_novelty": "Apparent novelty", "research_feasibility": "Feasibility"}
 VERIFICATION = {"supported_within_searched_literature": "Supported within the searched literature",
                 "already_addressed": "An answering study was found", "partially_addressed": "Partially addressed",
-                "uncertain": "Verification pending or inconclusive"}
+                "uncertain": "Verification pending or inconclusive",
+                "substantially_addressed": "Substantially addressed: located full-text passage, researcher confirmation pending",
+                "likely_addressed_fulltext_required": "Likely addressed: full-text confirmation required",
+                "conflicting_evidence_human_review": "Conflicting evidence: researcher review required",
+                "potentially_underexplored": "Potentially underexplored within the searched literature",
+                "insufficient_evidence": "Insufficient evidence for a conclusion"}
+TIER_LABELS = {"metadata_only": "Metadata only", "abstract_level": "Abstract-level evidence", "unconfirmed_document": "Full text with unconfirmed identity",
+               "verified_full_text": "Full text read; no passage located",
+               "verified_source_passage": "Located passage in identity-verified full text", "researcher_interpretation": "Researcher interpretation"}
 
 
 def _evidence(values):
@@ -141,7 +149,9 @@ def report_document(run, *, topic=None):
     all_candidates = run.get("synthesis", {}).get("candidates", [])
     if run.get("execution_provenance"):
         by_id = {c["candidate_id"]: c for c in all_candidates}
-        displayed = [by_id[r["candidate_id"]] for r in run.get("rankings", []) if r["priority_eligible"] and r["candidate_id"] in by_id][:5]
+        # A question challenged by a literature check stays visible, labelled, rather than vanishing.
+        challenged = {i for i, v in run.get("verification", {}).items() if v.get("query_plan")}
+        displayed = [by_id[r["candidate_id"]] for r in run.get("rankings", []) if (r["priority_eligible"] or r["candidate_id"] in challenged) and r["candidate_id"] in by_id][:5]
     else:
         displayed = all_candidates
     for c in displayed:
@@ -157,11 +167,14 @@ def report_document(run, *, topic=None):
             "research_context": c.get("exploratory_context", {}), "methodology": c.get("methodology_suggestions", "Not specified"),
             "verification_assessments": [{"paper": papers.get(a["paper_id"], {}).get("title", a["paper_id"]),
                 "relationship": a["relationship"], "rationale": a["rationale"], "scope": a["scope"],
-                "provisional": a["provisional"], "evidence": _evidence(a["evidence"])} for a in verification.get("assessments", [])],
+                "provisional": a["provisional"], "evidence": _evidence(a["evidence"]), **({"evidence_tier": TIER_LABELS[a["evidence_tier"]], "year": a.get("paper_year")} if a.get("evidence_tier") else {})} for a in verification.get("assessments", [])],
             "verification_queries": verification.get("coverage", {}).get("planned_queries", []),
             "search_operations": verification.get("coverage", {}).get("operations", []),
             "verification_execution": verification.get("execution_mode", "saved_record"),
-            "verification_reason": verification.get("reason", "Not executed")})
+            "verification_reason": verification.get("reason", "Not executed"),
+            **({"listed_as_priority": rank.get("priority_eligible", False)} if verification.get("query_plan") else {}),
+            **({"challenge": {"facets": verification["query_plan"].get("facets_covered", []), "independence": verification["query_plan"].get("independence", {}),
+                "tiers": verification.get("evidence_tier_counts", {}), "novelty_statement": verification.get("novelty_statement"), "date_constraint": verification.get("coverage", {}).get("date_constraint")}} if verification.get("query_plan") else {})})
     external_count = sum(bool(b.get("provenance")) for b in bundles.values())
     kind = "synthetic" if run.get("synthetic") else "research" if analyses or opportunities or external_count else "technical"
     title = {"synthetic": "Synthetic research demonstration", "technical": "Research evidence · technical evaluation", "research": "Research evidence and opportunities"}[kind]
@@ -245,8 +258,13 @@ def _opportunity_details(opportunity):
     output += '<h4>Independent literature verification</h4><p>' + h(opportunity.get("verification_reason", "Not executed")) + '</p>'
     if opportunity.get("verification_execution") == "mocked":
         output += '<p class="badge provisional">SIMULATED search results and model assessments; not real verification.</p>'
+    challenge = opportunity.get("challenge")
+    if challenge:
+        if not opportunity.get("listed_as_priority"):
+            output += '<p class="badge provisional">Not listed as a priority opportunity while this literature challenge stands</p>'
+        output += '<p>Challenge queries were written separately from the question alone, covering: ' + h(", ".join(challenge["facets"]) or "no facets recorded") + '. ' + h(challenge["novelty_statement"]) + '</p>'
     for assessment in opportunity.get("verification_assessments", []):
-        output += f'<p><strong>{h(assessment["paper"])}</strong> - {h(assessment["relationship"])} - {h(assessment["scope"])} - {"Provisional assessment" if assessment["provisional"] else "Full-text quote located; interpretation needs review"}</p><p>{h(assessment["rationale"])}</p>' + _passages(assessment["evidence"])
+        output += f'<p><strong>{h(assessment["paper"])}</strong> - {h(assessment["relationship"])} - {h(assessment.get("evidence_tier") or assessment["scope"])} - {"Provisional assessment" if assessment["provisional"] else "Full-text quote located; interpretation needs review"}</p><p>{h(assessment["rationale"])}</p>' + _passages(assessment["evidence"])
     queries = opportunity.get("verification_queries", []) or context.get("verification_searches", [])
     output += '<details><summary>Verification queries and search coverage</summary><ul>' + ''.join('<li>' + h(q) + '</li>' for q in queries) + '</ul>'
     operations = opportunity.get("search_operations", [])

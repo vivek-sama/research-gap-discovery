@@ -72,17 +72,20 @@ def classify_verification(candidate, assessments, coverage):
     return "uncertain", "Insufficient reviewed full-text evidence or incomplete search coverage. Metadata/abstract assessments remain provisional; unsuccessful searches do not establish novelty."
 
 
-def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False, cache_store=None):
+def verify(candidate, store, sources=(), *, model=None, queries=None, approved=False, max_queries=2, max_studies=8, refresh=False, cache_store=None, date_constraint=None):
     if not 1 <= max_queries <= 4 or not 1 <= max_studies <= 12:
         raise ProcessingError("Verification permits 1-4 queries and 1-12 assessed studies per candidate.")
     ident = candidate["candidate_id"]
     model_name = model.model if model else "no-model"
-    cache_key = stable_id(candidate, queries, max_queries, max_studies, [s.name for s in sources], model_name)
+    from verification.challenge import normalize_dates, within
+    constraint = normalize_dates(date_constraint)
+    # No hidden year floor: an older study can still answer a proposed question.
+    cache_key = stable_id(candidate, queries, max_queries, max_studies, [s.name for s in sources], model_name, "no-year-floor", constraint)
     cached = (cache_store or store).get("verification", ident, VERIFICATION_VERSION, cache_key)
     if cached and not refresh and (datetime.now(timezone.utc) - datetime.fromisoformat(cached["created_at"])).total_seconds() < 7 * 86400:
         return {**cached, "cache_hit": True}
     coverage = {"planned_queries": [], "queries_executed": [], "operations": [], "completed": 0, "failed": 0,
-                "first_page_only": True, "year_range": [2020, datetime.now(timezone.utc).year],
+                "first_page_only": True, "year_range": [constraint and constraint["from"], constraint and constraint["to"]], "date_constraint": constraint,
                 "databases": [s.name for s in sources], "started_at": now()}
     result = {"candidate_id": ident, "question": candidate["question"], "created_at": now(),
               "methodology_version": VERIFICATION_VERSION, "prompt_version": VERIFICATION_VERSION,
@@ -124,7 +127,7 @@ def verify(candidate, store, sources=(), *, model=None, queries=None, approved=F
                         event.update(status="failed", error=str(exc))
                         coverage["failed"] += 1
                     coverage["operations"].append(event)
-        unique = deduplicate([p for p in papers if type(p.year) is int and 2020 <= p.year <= coverage["year_range"][1]])
+        unique = deduplicate([p for p in papers if within(p.year, constraint)])
         result["papers"] = [{"paper_id": paper_id(p), **p.to_dict()} for p in unique]
         coverage.update(raw_records=len(papers), unique_papers=len(unique),
                         source_logs=[event for source in sources for event in source.log],

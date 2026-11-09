@@ -11,7 +11,11 @@ from pathlib import Path
 from discovery.models import Paper
 from discovery.ranking import AI, STOP, VC, contains, rank
 from discovery.relevance import POSITIVE, RelevanceAssessor, partition
+from processing.records import ProcessingStore, paper_id
+from verification import challenge as chal
+from verification.engine import assess as legacy_assess, classify_verification
 import re
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BENCHMARKS = ROOT / "benchmarks"
@@ -123,11 +127,99 @@ def run_relevance(*, model_factory=None, data=None):
     return output
 
 
+class _CaseSource:
+    name = "benchmark-fixture"
+
+    def __init__(self, papers, fail):
+        self.papers, self.fail, self.log = papers, fail, []
+
+    def search(self, query):
+        if self.fail:
+            from discovery.models import DiscoveryError
+            raise DiscoveryError("Benchmark search failure.")
+        return list(self.papers)
+
+
+class _ScriptedChallenge:
+    model = SCRIPTED_MODEL
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def generate(self, prompt_version, instruction, payload, schema, **kw):
+        entries = []
+        for item in payload["studies"]:
+            s = self.rows[item["title"]]["scripted"]
+            entries.append({"ref": item["ref"], "relationship": s["relationship"], "same_outcome": s["same_outcome"],
+                            "same_population_or_setting": s["same_population_or_setting"], "rationale": s["rationale"],
+                            "evidence": [{"quote": s["quote"], "page_number": s["page"]}]})
+        return {"assessments": entries}
+
+
+def _case_paper(row):
+    abstract = row["text"] if row["scope"] == "abstract_only" else None
+    return Paper(row["title"], row["year"], authors=row.get("authors", []), abstract=abstract, doi=row.get("doi"))
+
+
+def _case_source(row, paper):
+    pages = [{"page_number": row["page_number"], "text": row["text"]}] if row["scope"] == "full_pdf_text" else []
+    return {"paper_id": paper_id(paper), "paper": paper.to_dict(), "scope": row["scope"], "abstract": paper.abstract, "claims": [], "evidence": [],
+            "pages": pages, "identity_verified": row.get("identity_verified", False)}
+
+
+def legacy_status(case):
+    """The a745f88 behavior on the same inputs: a 2020 floor, and only full text counts."""
+    assessments = []
+    for row in case["studies"]:
+        if row["year"] < 2020:
+            continue
+        paper = _case_paper(row)
+        s = row["scripted"]
+        assessments.append(legacy_assess({"paper_id": paper_id(paper), "relationship": s["relationship"], "rationale": s["rationale"],
+                                          "evidence": [{"quote": s["quote"], "page_number": s["page"]}]}, _case_source(row, paper)))
+    coverage = {"completed": 0 if case.get("search_failure") else 6, "failed": 6 if case.get("search_failure") else 0, "queries_executed": ["a", "b"]}
+    return classify_verification({"adequately_supported": True}, assessments, coverage)[0]
+
+
+def run_novelty(data=None):
+    data = data or load("novelty_v1.json")
+    output = {"benchmark": data["name"], "label_provenance": data["label_provenance"], "caution": data["scripted_response_notice"], "fixture_notice": data["fixture_notice"], "cases": []}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        store = ProcessingStore(Path(folder) / "benchmark.sqlite3", Path(folder))
+        for case in data["cases"]:
+            papers = [_case_paper(r) for r in case["studies"]]
+            rows = {r["title"]: r for r in case["studies"]}
+            candidate = {"candidate_id": "benchmark-" + case["id"], "question": case["question"], "verification_queries": []}
+            plan = chal.build_query_plan(candidate, {"queries": data["default_scripted_queries"]}, model=SCRIPTED_MODEL)
+            search = chal.search_challenge(plan, [_CaseSource(papers, case.get("search_failure", False))])
+            loader = lambda paper, _store: _case_source(rows[paper.title], paper)
+            result = chal.assess_candidate(candidate, plan, search, store, _ScriptedChallenge(rows), source_loader=loader)
+            window = case.get("discovery_window")
+            older = [p["year"] for p in result["papers"] if window and p["year"] < window[0]]
+            row = {"id": case["id"], "origin": case["origin"], "domain": case["domain"], "scenario": case["scenario"], "expected": case["expected_status"],
+                   "status": result["status"], "matched": result["status"] == case["expected_status"], "baseline_a745f88_status": legacy_status(case),
+                   "tiers": {k: v for k, v in result["evidence_tier_counts"].items() if v}, "older_studies_kept": older,
+                   "forbidden_status": result["status"] in case.get("must_not_be", [])}
+            if case.get("older_study_required") and not older:
+                row["matched"] = False
+            output["cases"].append(row)
+    cases = output["cases"]
+    addressed = {"substantially_addressed", "likely_addressed_fulltext_required", "partially_addressed"}
+    output["summary"] = {"cases": len(cases), "matched_expected": sum(c["matched"] for c in cases),
+        "real_derived_cases": sum(c["origin"] == "real_derived" for c in cases), "synthetic_cases": sum(c["origin"] == "synthetic" for c in cases),
+        "baseline_status_counts": {s: sum(c["baseline_a745f88_status"] == s for c in cases) for s in sorted({c["baseline_a745f88_status"] for c in cases})},
+        "cases_where_prior_work_exists": sum(c["expected"] in addressed for c in cases),
+        "baseline_surfaced_prior_work": sum(c["expected"] in addressed and c["baseline_a745f88_status"] in {"already_addressed", "partially_addressed"} for c in cases),
+        "pipeline_surfaced_prior_work": sum(c["expected"] in addressed and c["status"] in addressed for c in cases),
+        "false_favorable_outcomes": sum(c["expected"] != "potentially_underexplored" and c["status"] == "potentially_underexplored" for c in cases)}
+    return output
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Offline quality benchmarks. No model, search or download calls are made.")
     parser.add_argument("--output", help="Write the JSON result to a new file.")
     args = parser.parse_args(argv)
-    result = {"relevance": run_relevance()}
+    result = {"relevance": run_relevance(), "novelty": run_novelty()}
     text = json.dumps(result, indent=2)
     if args.output:
         with Path(args.output).open("x", encoding="utf-8") as handle:

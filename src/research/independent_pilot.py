@@ -571,19 +571,22 @@ class Pilot(EvidenceStages):
         else:packet=sessions.execution.result(record)
         source=prepare_sources(sessions.service,record)
         discovery=self._discovery_output()
-        scope=signature([packet["model_result"]["input_key"],discovery,r["selected"],r["selection_reason"]])
+        scope=signature([packet["model_result"]["input_key"],discovery,r["selected"],r["selection_reason"],*self._report_scope_extras()])
         previous=r["stages"].get("reports",{})
         if previous.get("status")=="completed" and previous.get("scope_key")==scope:return previous["output"]
         directory=self.reports_dir/self.ident.removeprefix("pilot-")[:16]/scope[:16]
         run=previous.get("output",{}).get("run") if previous.get("scope_key")==scope and isinstance(previous.get("output"),dict) else None
         if not run:
+            challenges=self._challenge_results()
             run=build_run(r["topic"],self.store,source["analyses"],discovery=discovery,
                 exploratory_catalog=source["catalog"],exploratory_result=packet["model_result"],synthetic=r["synthetic"],max_verify=0,
-                execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5","verification":"not_run"})
+                precomputed_verification=challenges,
+                execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5",
+                    "verification":("mocked" if r["synthetic"] else "challenge_stage") if challenges else "not_run"})
             from analysis.review import prepare_review
             run["segment_reviews"]=[prepare_review(self.store,item["paper_id"],segment_chars=r["segment_chars"],source_version=item["segment_version"]) for item in self._analysis_plan()]
             run.update(pilot={"pilot_id":self.ident,"selected":r["selected"],"selection_reason":r["selection_reason"],"stages":r["stages"],"model":MODEL,"request_profile":PROFILE})
-            run["execution_notice"]=("SYNTHETIC OFFLINE SOFTWARE DEMONSTRATION. " if r["synthetic"] else "")+"Independent pilot: provisional V5 research; academic interpretation and literature verification remain pending."
+            run["execution_notice"]=("SYNTHETIC OFFLINE SOFTWARE DEMONSTRATION. " if r["synthetic"] else "")+("Independent pilot: provisional V5 research; bounded literature challenge results are model-assessed and academic interpretation remains pending." if challenges else "Independent pilot: provisional V5 research; academic interpretation and literature verification remain pending.")
             if packet["model_result"]["execution_mode"]=="partial_review":
                 run["partial_review"]=packet["run"]["partial_review"]
             self.store.update_run(run)
@@ -642,6 +645,8 @@ class Pilot(EvidenceStages):
             r=self.record()
             if not r.get("session_id") or not self._service().sessions._get(r["session_id"]).get("result_reference"):
                 return wait("synthesis","failed_original_preserved_no_automatic_repair")
+        paused=self._advance_evidence(wait,permitted,approvals)
+        if paused is not None:return paused
         self.report()
         return wait("reports","completed_provisional_review_pending")
 
@@ -658,13 +663,14 @@ class Pilot(EvidenceStages):
             else:uncertain+=1
         return {"pilot_id":self.ident,"topic":r["topic"],"synthetic":r["synthetic"],"selected":r["selected"],
             "stages":{s:{k:v for k,v in r["stages"].get(s,{"status":"not_started"}).items() if k!="output"} for s in STAGES},
+            **self._evidence_summary(),
             "receipt_count":len(receipts),"reserved_attempts":len(reserved),"blocked_allowance_intents":blocked,
             "uncertain_reservations_requiring_inspection":uncertain,
             "real_attempt_reservations":sum(not x["simulated"] for x in reserved),
             "simulated_attempt_reservations":sum(x["simulated"] for x in reserved),"session_id":r.get("session_id"),
             "continuation":r.get("continuation"),
             "reports":r["stages"].get("reports",{}).get("output") if r["stages"].get("reports",{}).get("status")=="completed" else None,
-            "researcher_approved":False,"literature_verification":"not_performed"}
+            "researcher_approved":False,"literature_verification":"bounded_challenge_recorded_provisional" if self._challenge_results() else "not_performed"}
 
 
 def _chunk_key(key,index,chunk):

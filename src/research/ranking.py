@@ -16,6 +16,12 @@ def review_candidate(store, candidate, decision, comment):
     return store.event("human_review", candidate["candidate_id"], record)
 
 
+NOVELTY = {"already_addressed": 1, "partially_addressed": 2, "supported_within_searched_literature": 3, "uncertain": 1,
+           "substantially_addressed": 1, "likely_addressed_fulltext_required": 1, "conflicting_evidence_human_review": 2,
+           "potentially_underexplored": 3, "insufficient_evidence": 1}
+ADDRESSED = {"already_addressed", "substantially_addressed", "likely_addressed_fulltext_required"}
+
+
 def score(candidate, verification, store):
     history = store.events("human_review", candidate["candidate_id"])
     review_current = bool(history) and history[-1]["candidate_fingerprint"] == stable_id(candidate)
@@ -28,10 +34,10 @@ def score(candidate, verification, store):
     strength = 1 if not sources else 2 if len(sources) < 2 else 3 if len(sources) < 3 else 4
     if not candidate["adequately_supported"]:
         strength = min(strength, 2)
-    if len(sources) >= 3 and decision == "approved" and status == "supported_within_searched_literature":
+    if len(sources) >= 3 and decision == "approved" and status in {"supported_within_searched_literature", "potentially_underexplored"}:
         strength = 5
-    novelty = {"already_addressed": 1, "partially_addressed": 2, "supported_within_searched_literature": 3, "uncertain": 1}[status]
-    if status == "supported_within_searched_literature" and decision == "approved" and len(coverage.get("databases", [])) >= 2 and not coverage.get("failed"):
+    novelty = NOVELTY[status]
+    if status in {"supported_within_searched_literature", "potentially_underexplored"} and decision == "approved" and len(coverage.get("databases", [])) >= 2 and not coverage.get("failed"):
         novelty = 4
     feasibility = {"public_data": 3, "student_experiment": 4, "restricted_data": 1, "unknown": 2}[candidate["feasibility_basis"]]
     return {"candidate_id": candidate["candidate_id"], "rubric_version": RUBRIC_VERSION,
@@ -42,7 +48,7 @@ def score(candidate, verification, store):
                 "research_feasibility": {"value": feasibility, "reason": candidate["feasibility_reason"] + " Availability, recruitment and resource assumptions require confirmation."}},
             "uncertainty": candidate["uncertainty"], "human_review_status": decision, "review_history": history,
             "previous_review_requires_refresh": bool(history) and not review_current,
-            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status != "already_addressed",
+            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status not in ADDRESSED,
             "scores_are_probabilities": False}
 
 

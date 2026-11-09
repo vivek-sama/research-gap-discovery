@@ -77,7 +77,7 @@ def literature_records(discovery, analyses, verification):
 
 def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(), verification_approved=False,
               max_verify=5, synthetic=False, refresh=False, exploratory_result=None, exploratory_catalog=None,
-              external_reviews=(), execution_provenance=None, verification_cache_store=None):
+              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None):
     started = time.perf_counter()
     if not isinstance(topic, str) or not topic.strip() or not 0 <= max_verify <= 15:
         raise ProcessingError("Provide a topic and a verification limit between zero and fifteen.")
@@ -100,6 +100,10 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     order = {r["candidate_id"]: index for index, r in enumerate(preliminary)}
     selected = sorted(synthesis["candidates"], key=lambda c: order[c["candidate_id"]])
     for index, candidate in enumerate(selected):
+        if precomputed_verification and candidate["candidate_id"] in precomputed_verification:
+            # Produced earlier by a separately approved challenge stage; nothing is requested here.
+            verification[candidate["candidate_id"]] = deepcopy(precomputed_verification[candidate["candidate_id"]])
+            continue
         # Rejected candidates remain visible but never trigger new verification calls.
         rejected = preliminary[order[candidate["candidate_id"]]]["human_review_status"] == "rejected"
         existing = store.get("verification", candidate["candidate_id"])
@@ -144,7 +148,7 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
         "gaps_supported_by_multiple_papers": sum(c["adequately_supported"] for c in synthesis["candidates"]),
         "verification_searches_completed": sum(v["coverage"]["completed"] for v in verification.values()),
         "verification_searches_failed": sum(v["coverage"]["failed"] for v in verification.values()),
-        "already_addressed_candidates": sum(v["status"] == "already_addressed" for v in verification.values()),
+        "already_addressed_candidates": sum(v["status"] in {"already_addressed", "substantially_addressed"} for v in verification.values()),
         "human_rejections": sum(r["human_review_status"] == "rejected" for r in rankings),
         "priority_opportunities": min(5, sum(r["priority_eligible"] for r in rankings)),
         "elapsed_seconds": round(time.perf_counter() - started, 3),

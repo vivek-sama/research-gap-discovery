@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from research.quality_benchmark import BENCHMARKS, baseline_score, load, paper_of, run_relevance
+from research.quality_benchmark import BENCHMARKS, baseline_score, load, paper_of, run_novelty, run_relevance
 
 
 class RelevanceBenchmarkTests(unittest.TestCase):
@@ -63,3 +63,53 @@ class RelevanceBenchmarkTests(unittest.TestCase):
 
     def test_result_carries_its_caution(self):
         self.assertIn("does not measure the accuracy", self.result["caution"])
+
+
+class NoveltyBenchmarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = load("novelty_v1.json")
+        cls.result = run_novelty()
+        cls.by_id = {c["id"]: c for c in cls.result["cases"]}
+
+    def test_labels_and_fixtures_are_honestly_described(self):
+        self.assertFalse(self.data["label_provenance"]["independent_human_ground_truth"])
+        self.assertIn("does not show that the system can discover them", self.data["fixture_notice"])
+        for case in self.data["cases"]:
+            if case["origin"] == "real_derived":
+                self.assertTrue(case["source_note"], case["id"])
+                for study in case["studies"]:
+                    self.assertTrue(study["text"].startswith("Fixture paraphrase"), study["title"])
+            else:
+                self.assertTrue(case["question"].startswith("SYNTHETIC"), case["id"])
+
+    def test_required_scenarios_exist(self):
+        scenarios = {c["scenario"] for c in self.data["cases"]}
+        for needed in ("substantially_addressed_by_existing_literature", "partially_addressed", "older_paper_challenges_the_gap", "only_abstract_evidence_available",
+                       "superficially_similar_different_outcome", "conflicting_studies_require_human_review", "available_literature_insufficient"):
+            self.assertIn(needed, scenarios)
+
+    def test_every_scripted_quote_exists_in_its_text(self):
+        for case in self.data["cases"]:
+            for study in case["studies"]:
+                if study["text"]:
+                    self.assertIn(study["scripted"]["quote"], study["text"], study["title"])
+
+    def test_outcomes_match_expected(self):
+        for case in self.result["cases"]:
+            self.assertTrue(case["matched"], case)
+            self.assertFalse(case["forbidden_status"], case)
+
+    def test_older_studies_survive(self):
+        self.assertEqual(self.by_id["older-portfolio-objective"]["older_studies_kept"], [2017])
+        self.assertEqual(self.by_id["abstract-only-portfolio"]["older_studies_kept"], [2018])
+
+    def test_baseline_misses_are_measured_not_assumed(self):
+        self.assertEqual(self.by_id["abstract-only-portfolio"]["baseline_a745f88_status"], "uncertain")
+        self.assertEqual(self.by_id["older-portfolio-objective"]["baseline_a745f88_status"], "uncertain")
+
+    def test_no_false_favorable_outcomes(self):
+        self.assertEqual(self.result["summary"]["false_favorable_outcomes"], 0)
+
+    def test_unconfirmed_identity_never_substantiates(self):
+        self.assertNotEqual(self.by_id["unconfirmed-identity-full-text"]["status"], "substantially_addressed")

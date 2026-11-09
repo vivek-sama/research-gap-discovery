@@ -6,6 +6,11 @@ from urllib.parse import urlsplit
 
 
 STATUS = {"already_addressed": "Already addressed", "partially_addressed": "Partially addressed",
+          "substantially_addressed": "Substantially addressed (researcher confirmation pending)",
+          "likely_addressed_fulltext_required": "Likely addressed (full-text confirmation required)",
+          "conflicting_evidence_human_review": "Conflicting evidence (researcher review required)",
+          "potentially_underexplored": "Potentially underexplored within searched literature",
+          "insufficient_evidence": "Insufficient evidence",
           "supported_within_searched_literature": "Supported within searched literature", "uncertain": "Uncertain"}
 SCOPE = {"full_pdf_text": "Full PDF text analyzed; interpretation needs review", "partial_pdf_text": "Partial PDF text analyzed",
          "researcher_reviewed_segments": "Researcher-reviewed saved segments; separate approval provenance",

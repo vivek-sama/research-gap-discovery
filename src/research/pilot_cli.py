@@ -14,6 +14,8 @@ from processing.readonly import ReadOnlyStore
 from analysis.schema import CONTRACTS, LEGACY_CONTRACT
 
 ROOT=Path(__file__).resolve().parents[2]
+GATED={"assess-relevance":"assess_relevance","plan-challenges":"plan_challenges","search-challenges":"search_challenges",
+    "assess-challenges":"assess_challenges","acquire-challenge-fulltext":"acquire_challenge_fulltext"}
 
 
 def main(argv=None):
@@ -26,7 +28,9 @@ def main(argv=None):
     prepare.add_argument("--keyword",action="append",default=[]);prepare.add_argument("--year-from",type=int,default=2020)
     prepare.add_argument("--candidate-limit",type=int,default=20);prepare.add_argument("--analysis-target",type=int,default=5)
     prepare.add_argument("--expansion-seeds",type=int,default=0);prepare.add_argument("--segment-chars",type=int,default=48000)
-    for name in ("status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
+    prepare.add_argument("--assess-relevance",action="store_true",help="Opt in: require a separately approved model relevance stage before researcher selection.")
+    prepare.add_argument("--constraint",action="append",default=[],help="Optional research constraint given to the relevance stage.")
+    for name in (*GATED,"configure-evidence","status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
         if name in {"preview","analyze","recover","advance","synthesize","report"}:
             cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
@@ -51,7 +55,9 @@ def main(argv=None):
         if name=="import-revision":
             cmd.add_argument("--paper-id",required=True);cmd.add_argument("--file",required=True)
             cmd.add_argument("--confirm-revision",action="store_true")
-        if name=="preview":cmd.add_argument("--stage",choices=["queries","discovery","pdfs","analysis","synthesis"],required=True)
+        if name=="preview":cmd.add_argument("--stage",choices=["queries","discovery","pdfs","analysis","synthesis",*Pilot.EVIDENCE_STAGES],required=True)
+        if name=="configure-evidence":
+            cmd.add_argument("--options",required=True,help="JSON file of evidence-stage options. Enabling a stage authorizes no request.")
         if name=="select":
             cmd.add_argument("--paper-id",action="append",required=True);cmd.add_argument("--reason",required=True)
         if name in {"permit-pdf","import-pdf"}:
@@ -61,7 +67,7 @@ def main(argv=None):
         if name=="confirm-pdf":
             cmd.add_argument("--paper-id",required=True);cmd.add_argument("--sha256",required=True)
             cmd.add_argument("--confirm-identity",action="store_true");cmd.add_argument("--confirm-permitted",action="store_true")
-        if name in {"queries","discover","acquire","analyze","synthesize"}:
+        if name in {"queries","discover","acquire","analyze","synthesize",*GATED}:
             cmd.add_argument("--execute",action="store_true");cmd.add_argument("--approval",required=True)
             cmd.add_argument("--ledger",required=True);cmd.add_argument("--env-file")
         if name=="analyze":
@@ -88,7 +94,8 @@ def main(argv=None):
             if args.command=="prepare":
                 result=Pilot.create(store,args.topic,queries=args.query,keywords=args.keyword,start_year=args.year_from,
                     candidate_limit=args.candidate_limit,analysis_target=args.analysis_target,
-                    expansion_seeds=args.expansion_seeds,segment_chars=args.segment_chars,reports_dir=args.reports_dir).summary()
+                    expansion_seeds=args.expansion_seeds,segment_chars=args.segment_chars,reports_dir=args.reports_dir,
+                    evidence_options={"relevance":True,"constraints":args.constraint} if args.assess_relevance else None).summary()
             else:
                 pilot=Pilot(store,args.pilot_id,reports_dir=args.reports_dir,
                     source_plan=getattr(args,"source_plan",None),available_only=getattr(args,"available_only",False),
@@ -130,16 +137,18 @@ def main(argv=None):
                     print(json.dumps([{**p,"paper_id":paper_id(paper_from_dict(p))} for p in pilot.candidates()],indent=2));return 0
                 elif command!="status":
                     with pilot.locked():
-                        if command in {"queries","discover","acquire","analyze","synthesize"}:
+                        if command in {"queries","discover","acquire","analyze","synthesize",*GATED}:
                             if not args.execute:raise ProcessingError("External execution is disabled. Review the preview and supply separately approved files plus --execute.")
                             if args.env_file:load_environment(args.env_file)
                             if command=="analyze":pilot.analyze(args.approval,args.ledger,allow_partial=args.allow_partial,
                                 **({"capture_rejected":True} if args.capture_rejected_response else {}))
+                            elif command in GATED:getattr(pilot,GATED[command])(args.approval,args.ledger)
                             else:getattr(pilot,command)(args.approval,args.ledger)
                         elif command=="advance":
                             if args.env_file and args.execute:load_environment(args.env_file)
-                            approvals={s:(Path(args.approval_dir)/s/"approval.json",Path(args.approval_dir)/s/"allowance.json") for s in ("queries","discovery","pdfs","analysis","synthesis")} if args.approval_dir else {}
+                            approvals={s:(Path(args.approval_dir)/s/"approval.json",Path(args.approval_dir)/s/"allowance.json") for s in ("queries","discovery","pdfs","analysis","synthesis",*Pilot.EVIDENCE_STAGES)} if args.approval_dir else {}
                             pilot.advance(approvals,execute=args.execute,allow_partial=args.allow_partial)
+                        elif command=="configure-evidence":pilot.configure_evidence(**read_json(args.options))
                         elif command=="select":pilot.select(args.paper_id,args.reason)
                         elif command=="permit-pdf":pilot.permit_pdf(args.paper_id,args.url,confirm_identity=args.confirm_identity,confirm_permitted=args.confirm_permitted)
                         elif command=="import-pdf":pilot.import_pdf(args.paper_id,args.file,confirm_identity=args.confirm_identity,confirm_permitted=args.confirm_permitted)
