@@ -14,7 +14,7 @@ from discovery.relevance import POSITIVE, RelevanceAssessor, partition
 from processing.records import ProcessingStore, paper_id
 from verification import challenge as chal
 from verification import support as sup
-from verification.engine import assess as legacy_assess, classify_verification
+from verification.engine import assess as legacy_assess
 import re
 import tempfile
 
@@ -169,6 +169,22 @@ def _case_source(row, paper):
             "pages": pages, "identity_verified": row.get("identity_verified", False)}
 
 
+def _a745f88_classify(candidate, assessments, coverage):
+    """Frozen copy of the a745f88 classifier, kept so this baseline keeps measuring that historical behavior."""
+    usable = [a for a in assessments if a["evidence_located"] and not a["provisional"]]
+    relations = {a["relationship"] for a in usable}
+    if "conflicting" in relations:
+        return "uncertain", ""
+    if "direct_answer" in relations:
+        return "already_addressed", ""
+    if "partial_answer" in relations:
+        return "partially_addressed", ""
+    if (candidate["adequately_supported"] and len(usable) >= 2 and coverage["completed"] >= 4
+            and not coverage["failed"] and len(coverage["queries_executed"]) >= 2):
+        return "supported_within_searched_literature", ""
+    return "uncertain", ""
+
+
 def legacy_status(case):
     """The a745f88 behavior on the same inputs: a 2020 floor, and only full text counts."""
     assessments = []
@@ -180,7 +196,7 @@ def legacy_status(case):
         assessments.append(legacy_assess({"paper_id": paper_id(paper), "relationship": s["relationship"], "rationale": s["rationale"],
                                           "evidence": [{"quote": s["quote"], "page_number": s["page"]}]}, _case_source(row, paper)))
     coverage = {"completed": 0 if case.get("search_failure") else 6, "failed": 6 if case.get("search_failure") else 0, "queries_executed": ["a", "b"]}
-    return classify_verification({"adequately_supported": True}, assessments, coverage)[0]
+    return _a745f88_classify({"adequately_supported": True}, assessments, coverage)[0]
 
 
 def run_novelty(data=None):

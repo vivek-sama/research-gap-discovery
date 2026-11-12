@@ -363,7 +363,8 @@ class EvidenceStages:
         if not self.evidence_options().get("verification"):
             return None
         output = self._stage_output("verification_assessment", required=False)
-        return {cid: chal.with_interpretations(result, self.store) for cid, result in output.items()} if output else None
+        identities = self.record().get("identities") or {}
+        return {cid: chal.with_interpretations(result, self.store, confirmed=identities) for cid, result in output.items()} if output else None
 
     def record_challenge_reading(self, candidate_id, paper, relationship, note, reviewer):
         """A researcher's own reading of a study. It needs no model call and overrides none silently."""

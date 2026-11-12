@@ -230,8 +230,11 @@ class IdentityTests(Isolated):
         paper = self.paper()
         self.ingest(paper, self.pdf(f"SYNTHETIC soybean report. {SENTENCE}"))
         source = Mock(); source.name = "semantic_scholar"; source.log = []; source.search.return_value = [paper]
-        model = Mock(model="scripted"); model.generate.return_value = {"assessments": [{"paper_id": paper_id(paper), "relationship": "direct_answer", "rationale": "SYNTHETIC.", "evidence": [{"quote": SENTENCE, "page_number": 1}]}]}
+        # The legacy schema now also requires declared scope; an exact-scope judgment isolates the identity rule.
+        model = Mock(model="scripted"); model.generate.return_value = {"assessments": [{"paper_id": paper_id(paper), "relationship": "direct_answer", "rationale": "SYNTHETIC.", "evidence": [{"quote": SENTENCE, "page_number": 1}],
+                                                                                         "same_outcome": "yes", "same_population_or_setting": "yes", "scope_checks": [OUTCOME_SAME, POPULATION_SAME]}]}
         result = verify({"candidate_id": "c", "question": QUESTION, "rationale": "r", "adequately_supported": True}, self.store, [source], model=model, queries=["q"], approved=True)
+        self.assertFalse(result["errors"])
         self.assertNotEqual(result["status"], "already_addressed")
         self.assertEqual(result["assessments"][0]["scope"], "unconfirmed_pdf_text")
         self.assertTrue(result["assessments"][0]["provisional"])

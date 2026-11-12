@@ -24,8 +24,8 @@ from processing.config import data_directory
 from processing.records import ProcessingError, ProcessingStore, paper_id
 from .config import load_environment
 from .model import JSONModel
-from .ranking import rank_candidates, review_candidate
-from .workflow import build_run, export_run
+from .ranking import review_candidate
+from .workflow import build_run, current_conclusions, export_run
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,9 +91,8 @@ def main(argv=None):
                 review_candidate(store, candidate, args.decision, args.comment)
                 print("Decision recorded; all prior decisions retained. Regenerate the report to display it.")
                 return 0
-            run["rankings"] = rank_candidates(run["synthesis"]["candidates"], run["verification"], store)
-            run["metrics"]["priority_opportunities"] = min(5, sum(r["priority_eligible"] for r in run["rankings"]))
-            run["metrics"]["human_rejections"] = sum(r["human_review_status"] == "rejected" for r in run["rankings"])
+            # A saved run is not re-exported as it was: identity and scope are re-checked first.
+            current_conclusions(run, store)
             run_ident = str(UUID(run["run_id"]))
             print(json.dumps(export_run(run, ROOT / "reports" / run_ident, excel=args.excel), indent=2))
             return 0

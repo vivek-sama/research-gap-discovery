@@ -326,6 +326,9 @@ class ResearchService:
         run = next(self._runs(), None)
         if not run:
             return {"source": self.source, "opportunities": [], "run_date": None}
+        from research.workflow import current_conclusions
+        # Saved verification is shown with its current standing, never as originally stored.
+        run = current_conclusions(deepcopy(run), self.store)
         ranking = {r["candidate_id"]: r for r in run.get("rankings", [])}
         return {"source": self.source, "run_date": run["created_at"], "opportunities": [
             {**c, "ranking": ranking.get(c["candidate_id"]), "verification": run.get("verification", {}).get(c["candidate_id"]),

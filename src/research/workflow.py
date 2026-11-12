@@ -10,6 +10,7 @@ from processing.records import ProcessingError, now, paper_from_dict, paper_id
 from reporting.excel import export_workbook
 from reporting.html import render_report
 from verification.engine import VERIFICATION_VERSION, verify
+from verification.reuse import current_result
 from verification.support import VERSION as SUPPORT_VERSION, summarize_by_owner
 from .ranking import RUBRIC_VERSION, rank_candidates
 
@@ -119,8 +120,10 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     selected = sorted(synthesis["candidates"], key=lambda c: order[c["candidate_id"]])
     for index, candidate in enumerate(selected):
         if precomputed_verification and candidate["candidate_id"] in precomputed_verification:
-            # Produced earlier by a separately approved challenge stage; nothing is requested here.
-            verification[candidate["candidate_id"]] = deepcopy(precomputed_verification[candidate["candidate_id"]])
+            # Produced earlier by a separately approved challenge stage; nothing is requested here,
+            # but its standing is re-derived against the current sources before it is used.
+            verification[candidate["candidate_id"]] = current_result(precomputed_verification[candidate["candidate_id"]], store,
+                                                                     candidate=candidate, confirmed=confirmed_identities)
             continue
         # Rejected candidates remain visible but never trigger new verification calls.
         rejected = preliminary[order[candidate["candidate_id"]]]["human_review_status"] == "rejected"
@@ -131,7 +134,8 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                 approved=verification_approved and index < max_verify and not rejected,
                 refresh=refresh, cache_store=verification_cache_store, confirmed_identities=confirmed_identities)
         elif existing and not verification_approved:
-            verification[candidate["candidate_id"]] = {**existing, "cache_hit": True}
+            # The latest saved verification is shown only with the standing it has under current requirements.
+            verification[candidate["candidate_id"]] = current_result({**existing, "cache_hit": True}, store, candidate=candidate, confirmed=confirmed_identities)
         elif index < max_verify and not rejected and candidate["adequately_supported"]:
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
                 approved=verification_approved, refresh=refresh, confirmed_identities=confirmed_identities)
@@ -181,7 +185,7 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     result = {"topic": topic, "synthetic": synthetic, "discovery_date": discovery.get("created_at"),
               "discovery": discovery, "papers": papers, "analyses": all_analyses, "synthesis": synthesis,
               "verification": verification, "rankings": rankings, "metrics": metrics,
-              "warnings": warnings + synthesis["warnings"],
+              "warnings": warnings + synthesis["warnings"], "confirmed_identities": dict(confirmed_identities or {}),
               "method_versions": {"synthesis": SYNTHESIS_VERSION, "verification": VERIFICATION_VERSION, "ranking": RUBRIC_VERSION}}
     if statement_support or precomputed_verification:
         result["review_statuses"] = separate_statuses(exploratory_result, synthesis, verification, support_by_owner, rankings)
@@ -205,6 +209,27 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                 for operation in verification_record["coverage"]["operations"]:
                     operation["simulated"] = True
     return store.save(result)
+
+
+def current_conclusions(run, store):
+    """Re-derive a saved run's verification standing, rankings and counts under current requirements.
+
+    Used whenever a saved run is shown again. Needs no model call. The run's saved
+    verification records stay inside each result as history.
+    """
+    listed = (run.get("synthesis") or {}).get("candidates") or []
+    candidates = {c["candidate_id"]: c for c in listed}
+    confirmed = run.get("confirmed_identities") or {}
+    run["verification"] = {cid: current_result(value, store, candidate=candidates.get(cid), confirmed=confirmed) for cid, value in (run.get("verification") or {}).items()}
+    support = summarize_by_owner(run["statement_support"]) if run.get("statement_support") else None
+    run["rankings"] = rank_candidates(listed, run["verification"], store, support)
+    metrics = run.setdefault("metrics", {})
+    metrics["already_addressed_candidates"] = sum(v["status"] in {"already_addressed", "substantially_addressed"} for v in run["verification"].values())
+    metrics["priority_opportunities"] = min(5, sum(r["priority_eligible"] for r in run["rankings"]))
+    metrics["human_rejections"] = sum(r["human_review_status"] == "rejected" for r in run["rankings"])
+    if "review_statuses" in run:
+        run["review_statuses"] = separate_statuses(run.get("exploratory_result"), run["synthesis"], run["verification"], support, run["rankings"])
+    return run
 
 
 def export_run(run, directory, *, excel=False, academic=False):
