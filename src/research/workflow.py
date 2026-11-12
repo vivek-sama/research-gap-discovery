@@ -211,18 +211,30 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     return store.save(result)
 
 
-def current_conclusions(run, store):
+class _SnapshotReviews:
+    """Researcher decisions exactly as a saved run recorded them, for ranking that snapshot again."""
+
+    def __init__(self, rankings):
+        self.history = {r["candidate_id"]: r.get("review_history", []) for r in rankings or [] if isinstance(r, dict)}
+
+    def events(self, kind, ident):
+        return list(self.history.get(ident, [])) if kind == "human_review" else []
+
+
+def current_conclusions(run, store, *, snapshot_reviews=False):
     """Re-derive a saved run's verification standing, rankings and counts under current requirements.
 
     Used whenever a saved run is shown again. Needs no model call. The run's saved
-    verification records stay inside each result as history.
+    verification records stay inside each result as history. With snapshot_reviews,
+    rankings keep the researcher decisions the snapshot recorded, so that only the
+    verification-dependent parts of a saved report change.
     """
     listed = (run.get("synthesis") or {}).get("candidates") or []
     candidates = {c["candidate_id"]: c for c in listed}
     confirmed = run.get("confirmed_identities") or {}
     run["verification"] = {cid: current_result(value, store, candidate=candidates.get(cid), confirmed=confirmed) for cid, value in (run.get("verification") or {}).items()}
     support = summarize_by_owner(run["statement_support"]) if run.get("statement_support") else None
-    run["rankings"] = rank_candidates(listed, run["verification"], store, support)
+    run["rankings"] = rank_candidates(listed, run["verification"], _SnapshotReviews(run.get("rankings")) if snapshot_reviews else store, support)
     metrics = run.setdefault("metrics", {})
     metrics["already_addressed_candidates"] = sum(v["status"] in {"already_addressed", "substantially_addressed"} for v in run["verification"].values())
     metrics["priority_opportunities"] = min(5, sum(r["priority_eligible"] for r in run["rankings"]))
@@ -230,6 +242,54 @@ def current_conclusions(run, store):
     if "review_statuses" in run:
         run["review_statuses"] = separate_statuses(run.get("exploratory_result"), run["synthesis"], run["verification"], support, run["rankings"])
     return run
+
+
+STANDING_CONTRACT = "report-verification-standing-v1"
+HISTORICAL_STATES = {"superseded", "unvalidated"}
+
+
+def verification_standing(saved, current):
+    """Whether a saved run's verification conclusions still hold, given its re-checked copy from current_conclusions.
+
+    superseded: at least one saved status no longer holds. unvalidated: statuses are
+    unchanged but at least one could not be checked against its source (for example,
+    missing provenance or an older contract) and the saved record did not already say so.
+    current: every saved status was re-checked and still holds; a saved record that was
+    itself produced by the current re-check, with the same known limitations, counts as
+    current. no_verification_recorded: the run asserts no verification result.
+    """
+    questions = {c["candidate_id"]: c["question"] for c in ((current.get("synthesis") or {}).get("candidates") or [])}
+    before = saved.get("verification") or {}
+    changed, unvalidated = [], []
+    for cid, value in sorted((current.get("verification") or {}).items()):
+        check = value.get("reuse_validation") or {}
+        recorded = (before.get(cid) or {}).get("reuse_validation") or {}
+        already_known = recorded.get("contract") == check.get("contract") and set(check.get("issues", [])) <= set(recorded.get("issues", []))
+        row = {"candidate_id": cid, "question": questions.get(cid, cid), "saved_status": (before.get(cid) or {}).get("status"),
+               "current_status": value.get("status"), "issues": check.get("issues", [])}
+        if row["saved_status"] != row["current_status"]:
+            changed.append(row)
+        elif not check.get("current") and not already_known:
+            unvalidated.append(row)
+    state = "superseded" if changed else "unvalidated" if unvalidated else "current" if current.get("verification") else "no_verification_recorded"
+    return {"contract": STANDING_CONTRACT, "state": state, "historical": state in HISTORICAL_STATES, "changed": changed, "unvalidated": unvalidated,
+            "saved_already_addressed": sum((v or {}).get("status") in {"already_addressed", "substantially_addressed"} for v in before.values()),
+            "current_already_addressed": (current.get("metrics") or {}).get("already_addressed_candidates", 0)}
+
+
+def standing_notice(standing, created_at=None):
+    """Plain statement of a historical report's verification standing; None when its conclusions still hold."""
+    if not standing["historical"]:
+        return None
+    saved = f"saved on {created_at}" if created_at else "saved earlier"
+    if standing["state"] == "superseded":
+        return (f"HISTORICAL REPORT: SAVED VERIFICATION CONCLUSIONS NO LONGER HOLD. This report was {saved}. Its literature-verification "
+                f"conclusions were re-checked against the current sources and requirements when it was opened, and {len(standing['changed'])} no longer hold. "
+                "Verification statuses shown here are the current ones; the saved ones are listed as history. The original files are preserved "
+                "unchanged and are not served as current exports.")
+    return (f"HISTORICAL REPORT: SAVED VERIFICATION CONCLUSIONS COULD NOT BE VALIDATED. This report was {saved}. {len(standing['unvalidated'])} of its "
+            "literature-verification conclusions could not be checked against their sources under the current requirements (missing provenance or "
+            "an older verification contract). They are not current verified evidence. The original files are preserved unchanged and are not served as current exports.")
 
 
 def export_run(run, directory, *, excel=False, academic=False):

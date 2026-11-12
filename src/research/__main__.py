@@ -1,6 +1,7 @@
 """Practical local commands; network access and provider submission are explicit."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -94,7 +95,11 @@ def main(argv=None):
             # A saved run is not re-exported as it was: identity and scope are re-checked first.
             current_conclusions(run, store)
             run_ident = str(UUID(run["run_id"]))
-            print(json.dumps(export_run(run, ROOT / "reports" / run_ident, excel=args.excel), indent=2))
+            directory = ROOT / "reports" / run_ident
+            if directory.is_dir() and any(directory.iterdir()):
+                # Earlier exports are preserved; a regenerated report gets its own new folder.
+                directory = directory / ("regenerated-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+            print(json.dumps(export_run(run, directory, excel=args.excel), indent=2))
             return 0
         if not 1 <= args.max_papers <= 50 or not 0 <= args.max_verify <= 15:
             raise ProcessingError("Use 1-50 papers and 0-15 verified candidates; start with 4-5 papers.")

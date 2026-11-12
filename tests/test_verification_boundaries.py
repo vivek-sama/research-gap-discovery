@@ -102,18 +102,19 @@ class Search:
 class World:
     """Two source studies sharing the infant question, and one answering study."""
 
-    def __init__(self, root, sentence=INFANT, certify=True, abstract_only=False):
+    def __init__(self, root, sentence=INFANT, certify=True, abstract_only=False, status=None):
+        marked = {"publication_status": list(status)} if status else {}  # e.g. the dashboard's synthetic_fixture marker
         self.root = Path(root)
         self.store = ProcessingStore(self.root / "data/discovery.sqlite3", self.root / "data")
         self.analyses = []
         for i in (1, 2):
-            paper = Paper(f"SYNTHETIC source study {i}", 2024, ["Synthetic Author"], doi=f"10.9999/boundary-source-{i}", abstract="SYNTHETIC source abstract.")
+            paper = Paper(f"SYNTHETIC source study {i}", 2024, ["Synthetic Author"], doi=f"10.9999/boundary-source-{i}", abstract="SYNTHETIC source abstract.", **marked)
             ev = [{"quote": GAP_QUOTE, "page_number": 1}]
             self.analyses.append(self.ingest(paper, f"SYNTHETIC source document. {GAP_QUOTE}", {"research_objective": {"text": "SYNTHETIC", "evidence": ev},
                 "main_findings": [{"text": GAP_QUOTE, "evidence": ev}], "limitations": [], "future_research": [],
                 "gaps": [{"question": QUESTION, "kind": "explicit", "reason_unanswered": "SYNTHETIC.", "evidence": ev}]}))
         self.paper = Paper("SYNTHETIC relapse treatment trial", 2021, ["Synthetic Clinician"], doi="10.9999/boundary-trial",
-                           abstract=f"SYNTHETIC abstract. {sentence}" if abstract_only else "SYNTHETIC abstract of a relapse trial.")
+                           abstract=f"SYNTHETIC abstract. {sentence}" if abstract_only else "SYNTHETIC abstract of a relapse trial.", **marked)
         self.sentence, self.content = sentence, None
         if not abstract_only:
             self.analysis = self.ingest(self.paper, self.text(sentence), self.answer_analysis(sentence))
@@ -384,10 +385,15 @@ class CachedVerificationIdentityTests(Boundary):
             self.assertEqual(main(["report", "--run", str(path), "--excel"]), 0)  # unchanged: the persisted confirmation still holds
             folder = self.root / "reports" / run["run_id"]
             self.assertEqual(html_statuses(folder / "research-report.html"), ["already_addressed"])
+            earlier = {f.name: f.read_bytes() for f in folder.iterdir() if f.is_file()}
             world.change_bytes()
             self.assertEqual(main(["report", "--run", str(path), "--excel"]), 0)
-        self.assertNotIn(html_statuses(folder / "research-report.html")[0], ADDRESSED)
-        self.assertNotIn(workbook_statuses(folder / "research-workbook.xlsx")[0], ADDRESSED)
+        # Regeneration writes a new folder; the earlier export is preserved exactly as written.
+        regenerated = list(folder.glob("regenerated-*"))
+        self.assertEqual(len(regenerated), 1)
+        self.assertNotIn(html_statuses(regenerated[0] / "research-report.html")[0], ADDRESSED)
+        self.assertNotIn(workbook_statuses(regenerated[0] / "research-workbook.xlsx")[0], ADDRESSED)
+        self.assertEqual({f.name: f.read_bytes() for f in folder.iterdir() if f.is_file()}, earlier)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["metrics"]["already_addressed_candidates"], 1)  # saved run untouched
 
     def test_10d_pilot_report_is_regenerated_when_a_verified_source_changes(self):
