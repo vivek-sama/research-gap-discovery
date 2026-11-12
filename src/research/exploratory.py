@@ -310,7 +310,8 @@ def synthesize(catalog, transport, *, execution_mode):
         result["paper_comparison_assembly"] = crosspaper_contract.PAPER_ORIGIN
     if transport.contract.VERSION == citation_contract.VERSION:
         result.update(source_aliases=citation_contract.aliases(catalog),citation_attachment=citation_contract.CITATION_ORIGIN,
-            paper_comparison_assembly=citation_contract.PAPER_ORIGIN,semantic_review=citation_contract.SEMANTIC_STATUS)
+            paper_comparison_assembly=citation_contract.PAPER_ORIGIN,semantic_review=citation_contract.SEMANTIC_STATUS,
+            validation_rules_version=citation_contract.VALIDATION_RULES_VERSION)
     return result
 
 

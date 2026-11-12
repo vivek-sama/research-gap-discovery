@@ -221,7 +221,8 @@ class SynthesisReliabilityAuditTests(unittest.TestCase):
 
     @needs_phase4_quarantine
     def test_13_quarantine_behavior_and_regression_fixture(self):
-        """13. Original quarantined response is loaded, still fails, and exhibits all 8 issues."""
+        """13. The original Phase 4 v5 quarantined response is loaded and, re-checked under
+        source-aware-synthesis-v5.1-rules, still fails and exhibits all 8 issues."""
         q_path = PHASE4_QUARANTINE
         self.assertTrue(q_path.is_file(), "Quarantine fixture must exist")
         q_data = json.loads(q_path.read_text(encoding="utf-8"))

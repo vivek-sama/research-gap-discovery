@@ -110,7 +110,7 @@ class ScopedContract:
 
 def prepare_sources(service, session):
     from api.service import APIError
-    if session.get("synthesis_contract") not in {None,v4.VERSION,v5.VERSION,general.SYNTHESIS_VERSION}:
+    if session.get("synthesis_contract") not in {None,v4.VERSION,v5.VERSION,v5.ORIGINAL_VERSION,general.SYNTHESIS_VERSION}:
         raise ProcessingError("Unsupported saved synthesis contract; no contract fallback is allowed.")
     context = {"execution_contract": VERSION, "prompt": session["prompt"].strip(),
         "specifications": deepcopy(session["specifications"])}
@@ -147,6 +147,11 @@ def prepare_sources(service, session):
             missing.append("Source PDF, extraction, publication range or identity checks failed; inspect the selected papers.")
         inventory.append(row)
     context["source_versions"] = [{k: row.get(k) for k in ("paper_id", "pdf_sha256", "extraction_sha256", "analysis_sha256")} for row in inventory]
+    if session.get("synthesis_contract") == v5.ORIGINAL_VERSION:
+        # Read only: no request is built, so nothing can be authorized, reused or relabelled under v5.1.
+        return {"context": context, "inventory": inventory, "blockers": [
+            "This session was created under source-aware-synthesis-v5, whose instruction and rules have since changed. "
+            "It stays readable; a new synthesis request is built only under " + v5.VERSION + " in a new session."]}
     if specs["paper_mode"] == "discover":
         try:
             options = Options(start_year=specs["year_from"], end_year=specs["year_to"], max_papers=5, expansion_seeds=1)

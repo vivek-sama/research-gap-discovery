@@ -8,7 +8,15 @@ from analysis.exploratory import ValidationIssue, check_schema, normalized, vali
 from processing.records import stable_id
 from research.contracts import STRING, STRINGS, array, obj
 
-VERSION = "source-aware-synthesis-v5"
+# v5.1 is the instruction and source-role rules in force since a745f88 (which changed them without a
+# version change), plus minItems 2 on supporting_paper_ids. VALIDATION_RULES_VERSION names the rules that
+# judged an artifact. Records saved as the original v5 stay readable through this module; they were judged
+# at creation under the original v5 rules (code at git commit 1742604) and are never relabelled as v5.1.
+VERSION = "source-aware-synthesis-v5.1"
+VALIDATION_RULES_VERSION = "source-aware-synthesis-v5.1-rules"
+ORIGINAL_VERSION = "source-aware-synthesis-v5"
+ORIGINAL_RULES = "source-aware-synthesis-v5 original rules (git commit 1742604)"
+READABLE_VERSIONS = (VERSION, ORIGINAL_VERSION)
 CITATION_ORIGIN = "deterministic_verified_source_catalog"
 PAPER_ORIGIN = "deterministic_saved_source_interpretations"
 SEMANTIC_STATUS = "academic_interpretation_not_reviewed"
@@ -25,13 +33,18 @@ opportunity = deepcopy(v4.SCHEMA["properties"]["opportunities"]["items"])
 for field in ("relationship", "established", "unanswered"):
     opportunity["properties"][field] = CITED
 opportunity["properties"]["potential_counterevidence"] = array(CITED)
-opportunity["properties"]["supporting_paper_ids"] = STRINGS
+opportunity["properties"]["supporting_paper_ids"] = {**STRINGS, "minItems": 2}
 opportunity["required"] = list(opportunity["properties"])
 relation = deepcopy(v4.SCHEMA["properties"]["semantic_relationships"]["items"])
-relation["properties"].update(explanation=CITED, supporting_paper_ids=STRINGS)
+relation["properties"].update(explanation=CITED, supporting_paper_ids={**STRINGS, "minItems": 2})
 relation["required"] = list(relation["properties"])
 SCHEMA = obj({"semantic_relationships": array(relation), "opportunities": array(opportunity), "limitations": STRINGS})
 aliases = compact.aliases
+
+
+def rules_label(version):
+    """The validation rules a saved artifact of this contract was judged under, or None for another contract."""
+    return {VERSION: VALIDATION_RULES_VERSION, ORIGINAL_VERSION: ORIGINAL_RULES}.get(version)
 
 
 def model_provenance(prov):
@@ -432,7 +445,7 @@ def diagnose(value, catalog):
         except ValidationIssue as exc: root_problem,root_path = exc.category,exc.path
     if root_problem:
         issues.append({"category": root_problem, "path": root_path, "check_type": "structural_or_document_integrity"})
-    if not isinstance(value, dict): return {"issues": issues, "portions": [], "fully_valid_under_current_checks": False, "semantic_review": SEMANTIC_STATUS}
+    if not isinstance(value, dict): return {"issues": issues, "portions": [], "fully_valid_under_current_checks": False, "semantic_review": SEMANTIC_STATUS, "validation_rules_version": VALIDATION_RULES_VERSION}
     for field in ("semantic_relationships", "opportunities"):
         rows = value.get(field, [])
         if not isinstance(rows, list): continue
@@ -482,7 +495,7 @@ def diagnose(value, catalog):
                 problem["other_fields_passing_local_checks"] = [f["path"] for f in checked_fields if f["validation_status"]=="passes_local_checks_only"]
             issues.extend(local)
             portions.append({"path":path,"validation_status":"blocked_by_document_error" if root_problem else "needs_citation_correction" if local else "passes_local_checks_only", "field_checks":checked_fields,"semantic_review":SEMANTIC_STATUS})
-    return {"issues":issues[:100],"portions":portions,"fully_valid_under_current_checks":not issues,"semantic_review":SEMANTIC_STATUS}
+    return {"issues":issues[:100],"portions":portions,"fully_valid_under_current_checks":not issues,"semantic_review":SEMANTIC_STATUS,"validation_rules_version":VALIDATION_RULES_VERSION}
 
 
 def partial_synthesis(value, catalog):

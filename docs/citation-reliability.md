@@ -38,7 +38,7 @@ interpretation, not just string or identity checks.
 
 ## V5 contract and checks
 
-The source-aware contract is `source-aware-synthesis-v5`. New requests have a
+The source-aware contract is `source-aware-synthesis-v5.1` (see the next section). New requests have a
 distinct system instruction/schema and a persisted `synthesis_contract`; changed
 scope clears prior result reuse and requires a fresh matching authorization.
 Old records without this field retain their historical V4/general dispatch.
@@ -79,6 +79,50 @@ robustness, scientific meaning and genuine novelty require researcher review.
 V5 preserves the conservative novelty guard while distinguishing a bounded
 operational statement such as “No literature search was performed” from claiming
 that the literature contains no research. The original returned text is preserved.
+
+### V5.1: the current rules, versioned, and the two-paper schema constraint
+
+**Why a new version.** Commit `a745f88` (2026-11-08 23:32 PST) rewrote the V5 instruction and narrowed
+`BASES["hypothesis"]` (`research_objective` removed; `established`/`unanswered` now reject it), but kept
+`VERSION = "source-aware-synthesis-v5"`. The Phase 4 request (execution `validation_failed`, request key
+`d680587a…b790`, 178,431 bytes, quarantined 2026-11-08 20:38 UTC) was made under the earlier v5 instruction and
+rules, so a re-check under the rewritten rules was still being labelled "v5". The original v5 validation rules
+are those at git commit `1742604`; the only later change before Phase 4, `d3905fd`, merged recovery provenance
+into the source catalog and did not touch the instruction, schema or rules.
+
+**What v5.1 is.** `source-aware-synthesis-v5.1` is the instruction and rules in force since `a745f88`, plus
+`"minItems": 2` on `supporting_paper_ids` in both the relationship and the opportunity schema. Nothing else in the
+schema or instruction changed. Phase 4 failed partly because `semantic_relationships[2].supporting_paper_ids` cited
+one paper: the local validator already requires two (`_refs(..., minimum=2)` in `_portion`), but the schema sent to
+Gemini did not say so. The local check stays: `check_schema` ignores `minItems`, so a single-paper relationship is
+still rejected by `_portion` whatever the model returns.
+
+**Which rules judged an artifact.** `VALIDATION_RULES_VERSION = "source-aware-synthesis-v5.1-rules"` is recorded as
+`validation_rules_version` in new synthesis results, quarantine captures and `diagnose()` output, and as
+`method_versions.synthesis_validation_rules` in research runs.
+
+**Historical v5 records.** Records saved as `source-aware-synthesis-v5` are not rewritten. They load, display and
+report through the current module, labelled `source-aware-synthesis-v5 original rules (git commit 1742604)`, and keep
+their own version in reports (`method_versions.synthesis`); they are never relabelled v5.1. Where a stored result is
+re-validated (`reporting.exploratory.validate_result`, partial reviews), it is still re-checked under the current
+rules; no check is skipped for history. A session saved with `synthesis_contract` v5 stays visible but builds no
+request: `prepare_sources` returns an explicit blocker, so nothing can be authorized, reused or relabelled for it.
+
+**No reuse across versions.** New sessions and pilots use v5.1. The wire body changes (schema and version), so every
+v5.1 request has a new request key. Approvals are bound to that key, `compatible()` matches stored execution results
+only by request and source key (and finds none for a legacy v5 session, which has no request key), and the validated
+cache is keyed by request key and refuses any entry whose `requestVersion` differs.
+
+**Whether Gemini accepts `minItems` is unverified.** No request containing `minItems` has been sent. A read-only search
+of local receipts, ledgers and caches (2026-11-12) found no stored request body containing `minItems`, `maxItems`,
+`minimum` or `maximum`; receipts keep only `request_sha256` and the outcome, so request bodies are not on disk. The
+nearest evidence is by code inspection: eight recorded live paper-analysis requests to `gemini-3.5-flash-lite` on
+2026-11-06/07 (v3, v4, v5 and v6 validations) returned HTTP 200 after commit `1742604`, and their contracts build the
+response schema with `analysis.schema.bounded_schema`, which adds `maxItems` and page-number `minimum`/`maximum` (v6
+adds `maxItems` on span IDs). Their request hashes were not recomputed, and the synthesis schema has never contained
+any of these keywords. Acceptance of `minItems` therefore stays unverified until the next separately authorized
+synthesis request. A schema rejection would return HTTP 400 and consume that authorized attempt; there is no
+automatic retry.
 
 ## Partial responses and diagnostics
 

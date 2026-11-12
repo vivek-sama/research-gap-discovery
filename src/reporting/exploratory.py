@@ -14,7 +14,7 @@ from reporting.html import h, link
 
 
 def validate_result(result):
-    if result.get("version") == citation_contract.VERSION and result.get("execution_mode") == "partial_review":
+    if result.get("version") in citation_contract.READABLE_VERSIONS and result.get("execution_mode") == "partial_review":
         from research.partial_review import validate_partial
         validate_partial(result)
         return citation_contract
@@ -22,6 +22,8 @@ def validate_result(result):
         from research.synthesis_recovery import validate_result as validate_correction
         return validate_correction(result)
     contracts = {c.VERSION: c for c in (legacy_contract, compact_contract, claims_contract, crosspaper_contract, citation_contract)}
+    # Original v5 records are read through the current module (and still re-checked by its rules below).
+    contracts[citation_contract.ORIGINAL_VERSION] = citation_contract
     contract = contracts.get(result.get("version"))
     if contract is None:
         raise ProcessingError("Unsupported exploratory report version; no contract fallback is allowed.")

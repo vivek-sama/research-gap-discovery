@@ -14,7 +14,7 @@ LABEL = "Partial research review only: original synthesis failed local checks. A
 def validate_partial(result):
     synthesis, diagnosis = v5.partial_synthesis(result["original_response"], result["source_catalog"])
     ident = "partial-v5-" + signature([result["original_request_key"],result["original_response"],result["source_catalog"]])
-    if (result.get("version") != v5.VERSION or result.get("status") != "partial_review_only"
+    if (result.get("version") not in v5.READABLE_VERSIONS or result.get("status") != "partial_review_only"
             or result.get("execution_mode") != "partial_review" or result.get("input_key") != ident
             or result.get("synthesis") != synthesis or result.get("portion_diagnostics") != diagnosis
             or result.get("researcher_approved") is not False or result.get("cache_promoted") is not False
