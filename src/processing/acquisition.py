@@ -252,6 +252,7 @@ class Acquirer:
                 return self._save(paper, content, "downloaded", source_url=final_url)
             except DownloadError as exc:
                 attempts.append({"status": exc.status, "error": str(exc)})
-        priority = ("access_restricted", "invalid_pdf", "download_failed", "pdf_unavailable")
-        status = next(s for s in priority if any(a["status"] == s for a in attempts))
+        priority = ("access_restricted", "invalid_pdf", "download_failed", "pdf_unavailable", "timeout")
+        # An unlisted status must still produce a failure record, never an uncaught StopIteration.
+        status = next((s for s in priority if any(a["status"] == s for a in attempts)), "download_failed")
         return self._failure(paper, status, "Automatic acquisition did not obtain a valid PDF; use authorized manual import.", attempts)
