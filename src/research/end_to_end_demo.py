@@ -55,7 +55,9 @@ class SimulatedAssessment:
     def generate(self, version, instruction, payload, schema):
         return {"assessments": [{"paper_id": study["paper_id"], "relationship": "direct_answer",
             "rationale": "SIMULATED model assessment only; abstract evidence cannot establish an answering study.",
-            "evidence": [{"quote": study["abstract"], "page_number": 0}]} for study in payload["studies"]]}
+            "evidence": [{"quote": study["abstract"], "page_number": 0}],
+            # A simulated judgment declares no scope review, so it can never stand as a full answer.
+            "same_outcome": "yes", "same_population_or_setting": "unclear", "scope_checks": []} for study in payload["studies"]]}
 
 
 def synthesis_fixture(catalog, directory):

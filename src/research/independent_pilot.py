@@ -12,19 +12,20 @@ from uuid import uuid4
 from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
-from analysis.paper import PaperAnalyzer, analysis_keys, segments, validate_checkpoint, validate_completion
-from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, CONTRACTS
+from analysis.paper import PaperAnalyzer, analysis_keys, segments, analysis_segments, analysis_payload, validate_checkpoint, validate_completion
+from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, STRICT_CONTRACTS, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate
-from discovery.pipeline import Options, discover
+from discovery.pipeline import Options, discover, expansion_eligible
 from discovery.queries import GeminiQueries, ManualQueries
-from discovery.ranking import rank
+from discovery.ranking import LEGACY_FROZEN_PILOT, rank
 from discovery.transport import request_cache_key
 from extraction.reader import Extractor, inspect_pdf
 from processing.acquisition import Acquirer, PublicPDFDownloader, DownloadError
 from processing.records import ProcessingError, digest, now, paper_id, paper_from_dict
-from research.pilot_control import (VERSION as CONTROL_VERSION, MODEL, Authority, BoundedTransport,
+from research.evidence_stages import EvidenceStages, normalize_options
+from research.pilot_control import (VERSION as CONTROL_VERSION, MODEL, MODEL_STAGES, Authority, BoundedTransport,
     Gate, OperationSource)
 from research.exploratory import ValidatedCache, URL
 from research.session_execution import ExecutionRuntime, SessionExecution, prepare_sources
@@ -33,6 +34,9 @@ from research.workflow import build_run, export_run
 
 VERSION = "independent-pilot-v1"
 PROFILE = "flash-lite-minimal-v1"
+# The one run whose saved results depend on the historical lexical rules. Named by
+# identity, so another run on the same topic cannot inherit them.
+FROZEN_LEGACY_PILOTS = frozenset({"pilot-d5a6472d7ce14dd28f66a8659dda08af"})
 STAGES = ("plan", "queries", "discovery", "selection", "pdfs", "extraction", "analysis", "synthesis", "reports")
 
 
@@ -62,11 +66,11 @@ def query_request(topic, keywords):
         return captured.wire
 
 
-class Pilot:
+class Pilot(EvidenceStages):
     """Checkpoints are artifacts/events in the existing processing SQLite database."""
     def __init__(self, store, ident, *, reports_dir=None, opener=None, mocked=False,
                  downloader_options=None, extraction_engine="auto", source_plan=None, available_only=False,
-                 analysis_contract=LEGACY_CONTRACT):
+                 analysis_contract=LEGACY_CONTRACT, analysis_paper_id=None):
         if not re.fullmatch(r"pilot-[a-f0-9]{32}",ident or ""):
             raise ProcessingError("Use a saved pilot ID.")
         self.store, self.ident = store, ident
@@ -76,13 +80,17 @@ class Pilot:
         self.source_plan, self.available_only = source_plan, available_only
         if analysis_contract not in CONTRACTS:raise ProcessingError("Unsupported paper-analysis contract.")
         self.analysis_contract=analysis_contract
+        self.analysis_paper_id=analysis_paper_id
+        if analysis_paper_id is not None and (analysis_contract not in LONG_QUOTE_CONTRACTS
+                or analysis_paper_id not in self.record()['selected']):
+            raise ProcessingError("Single-paper analysis requires the new quotation contract and an already selected paper.")
         if mocked and not self.record()["synthetic"]:
             raise ProcessingError("Mock execution is restricted to synthetic pilot records.")
 
     @classmethod
     def create(cls, store, topic, *, queries=(), keywords=(), start_year=2020, end_year=None,
                candidate_limit=20, analysis_target=5, expansion_seeds=0, segment_chars=48000,
-               min_relevance=0.6, synthetic=False, **kwargs):
+               min_relevance=0.6, synthetic=False, evidence_options=None, **kwargs):
         end_year = end_year or datetime.now(timezone.utc).year
         Options(start_year,end_year,candidate_limit,expansion_seeds,min_relevance)
         if (not isinstance(topic,str) or not 3 <= len(topic.strip()) <= 300
@@ -100,6 +108,7 @@ class Pilot:
             "queries":queries,"selected":[],"selection_reason":None,"pdf_permissions":{},"identities":{},
             "created_at":now(),"stages":{"plan":{"status":"completed","at":now()},
                 "queries":{"status":"completed_manual" if queries else "requires_approval","output":queries}}}
+        if evidence_options:record["evidence_options"]=normalize_options(evidence_options)
         store.put("independent_pilot",ident,VERSION,ident,record)
         return cls(store,ident,**kwargs)
 
@@ -112,6 +121,9 @@ class Pilot:
     def _save(self, record):
         self.store.event("independent_pilot",self.ident,record)
         return self.store.put("independent_pilot",self.ident,VERSION,self.ident,record)
+
+    def _legacy_policy(self):
+        return LEGACY_FROZEN_PILOT if self.ident in FROZEN_LEGACY_PILOTS else None
 
     def _stage(self, name, status, *, scope=None, output=None, error=None):
         r=self.record();r["stages"][name]={"status":status,"scope_key":scope,"output":output,"error":error,"at":now()}
@@ -129,8 +141,10 @@ class Pilot:
         finally:path.unlink()
 
     def candidates(self):
-        result=self.record()["stages"].get("discovery",{}).get("output")
-        return result["papers"] if isinstance(result,dict) else []
+        if self.evidence_options().get("relevance"):
+            output=self._relevance_output()
+            return [*output["papers"],*output["needs_relevance_review"]] if output else []
+        return self._retrieved()
 
     def _papers(self):
         values={paper_id(paper_from_dict(p)):paper_from_dict(p) for p in self.candidates()}
@@ -147,7 +161,10 @@ class Pilot:
         path=self.store.local_path(a["pdf_path"])
         if digest(path.read_bytes()) != a["content_hash"]:
             raise ProcessingError("The original acquired PDF changed; it will not be overwritten.")
-        e=self.store.get("extraction",pid,content_hash=a["content_hash"])
+        from analysis.status import latest_analysis
+        la=latest_analysis(self.store,pid)
+        v=la.get("extraction_version") if (la and la.get("extraction_version")) else None
+        e=self.store.get("extraction",pid,version=v,content_hash=a["content_hash"])
         if not e or e["content_hash"] != a["content_hash"] or [p["page_number"] for p in e["pages"]] != list(range(1,inspect_pdf(path.read_bytes())[0]+1)):
             raise ProcessingError("Extract this exact PDF and preserve all physical pages before analysis.")
         return e
@@ -157,15 +174,15 @@ class Pilot:
         if r.get("model")!=MODEL or r.get("request_profile")!=PROFILE:
             raise ProcessingError("This pilot's model configuration is unsupported; incompatible caches cannot be reused.")
         for paper in self._papers():
+            if self.analysis_paper_id is not None and paper_id(paper)!=self.analysis_paper_id:continue
             try:e=self._extraction(paper)
             except (ProcessingError,OSError):
                 if self.available_only:continue
                 raise
-            chunks=segments(e["pages"],size=r["segment_chars"])
+            chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
             version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE,contract_version=self.analysis_contract)
             analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract)
-            bodies=[analyzer.body({"paper_title":paper.title,"scope":e["analysis_scope"],
-                "segment":i+1,"segments":len(chunks),"source_fragments":chunk}) for i,chunk in enumerate(chunks)]
+            bodies=[analyzer.body(analysis_payload(paper,e,chunk,i,len(chunks),self.analysis_contract)) for i,chunk in enumerate(chunks)]
             sizes=[len(json.dumps(b).encode()) for b in bodies]
             if any(size>180_000 for size in sizes):raise ProcessingError("Analysis request exceeds its byte bound; select smaller explicit segments before authorizing, without truncating text.")
             result.append({"paper_id":paper_id(paper),"content_hash":e["content_hash"],"extraction_version":e["extraction_version"],
@@ -173,7 +190,19 @@ class Pilot:
                 "segments":len(chunks),"consolidation_requests":int(len(chunks)>1),"segment_version":version,
                 "analysis_version":final,"input_key":key,"segment_request_sha256":[signature(b) for b in bodies]})
             result[-1]["segment_request_bytes"]=sizes
+        if self.analysis_paper_id is not None and not result:
+            raise ProcessingError("The selected analysis paper has no verified complete extraction.")
         return result
+
+    def _completed_analysis(self,item,paper):
+        value=self.store.get('analysis',item['paper_id'],item['analysis_version'],item['input_key'])
+        if value:
+            return validate_completion(value,item['paper_id'],self._extraction(paper),MODEL,
+                item['segments']>1 or self.analysis_contract in STRICT_CONTRACTS,expected_contract=self.analysis_contract)
+        if self.analysis_contract==SPAN_CONTRACT:
+            from analysis.recovered import compatible_analysis
+            return compatible_analysis(self.store,item['paper_id'],item,model=MODEL,profile=PROFILE)
+        return None
 
     def _service(self):
         r=self.record()
@@ -210,14 +239,18 @@ class Pilot:
         elif stage=="analysis":
             inputs={"papers":self._analysis_plan(),"model":MODEL,"request_profile":PROFILE,
                 "segment_chars":r["segment_chars"],"partial_text_requires_explicit_permission":True}
-            if self.analysis_contract==BOUNDED_CONTRACT:
+            if self.analysis_contract in STRICT_CONTRACTS:
                 inputs.update(analysis_contract=self.analysis_contract,failure_policy="stop_before_next_paper_after_validation_or_provider_failure")
-            if self.available_only:
+            if self.analysis_paper_id is not None:
+                inputs.update(batch_version="single-paper-analysis-v1",selected=r['selected'],
+                    analysis_paper_id=self.analysis_paper_id,
+                    excluded_from_this_stage=[pid for pid in r['selected'] if pid!=self.analysis_paper_id])
+            elif self.available_only:
                 inputs.update(batch_version="available-paper-analysis-v1",selected=r["selected"],
                     missing=[pid for pid in r["selected"] if pid not in {p["paper_id"] for p in inputs["papers"]}])
             ceiling=sum(p["segments"]+p["consolidation_requests"] for p in inputs["papers"])
         elif stage=="synthesis":
-            if self.available_only:
+            if self.available_only or self.analysis_paper_id is not None:
                 raise ProcessingError("Synthesis always requires the entire frozen selection; reopen without --available-only.")
             analysis_plan=self._analysis_plan()
             plan=prepare_sources(self._service(),{**self._session_fields(),"synthesis_contract":v5.VERSION})
@@ -225,12 +258,14 @@ class Pilot:
                 raise ProcessingError("New compatible individual-paper analyses are required; external benchmark drafts are not substituted.")
             # Never silently use an older/default analysis configuration.
             for item in analysis_plan:
-                a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
+                a=self._completed_analysis(item,next(p for p in self._papers() if paper_id(p)==item['paper_id']))
                 if not a or a.get("analysis_id") not in {x.get("analysis_id") for x in plan["analyses"]}:
                     raise ProcessingError("Selected synthesis analyses do not match this pilot's exact profile and source scope.")
             inputs={"request_key":plan["request_key"],"source_key":plan["source_key"],"request_bytes":plan["request_bytes"],
                 "contract":v5.VERSION,"model":MODEL,"question_count":3,"selected":r["selected"]}
             ceiling=1
+        elif stage in self.EVIDENCE_STAGES:
+            inputs,ceiling=self._evidence_preview(stage)
         else:raise ProcessingError("Preview one of queries, discovery, pdfs, analysis or synthesis.")
         preview={"version":CONTROL_VERSION,"pilot_id":self.ident,"stage":stage,"synthetic":r["synthetic"],"inputs":inputs,
             "scope_key":signature([VERSION,self.ident,stage,inputs]),"request_ceiling":ceiling,
@@ -240,13 +275,12 @@ class Pilot:
             papers={paper_id(p):p for p in self._papers()}
             for item in inputs["papers"]:
                 paper=papers[item["paper_id"]]
-                e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"]);saved=[]
+                e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract);saved=[]
                 for i,chunk in enumerate(chunks):
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
                     if checkpoint:
-                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"]);saved.append(i+1)
-                completed=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-                if completed:validate_completion(completed,item["paper_id"],e,MODEL,len(chunks)>1 or self.analysis_contract==BOUNDED_CONTRACT)
+                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"],contract_version=self.analysis_contract);saved.append(i+1)
+                completed=self._completed_analysis(item,paper)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
@@ -255,7 +289,7 @@ class Pilot:
 
     def _gate(self, stage, approval, ledger):
         authority=Authority(self.preview(stage),approval,ledger,mocked=self.mocked)
-        if not self.mocked and stage in {"queries","analysis","synthesis"}:
+        if not self.mocked and stage in MODEL_STAGES:
             if not os.getenv("GEMINI_API_KEY") or os.getenv("FREE_TIER_CONFIRMED","false").lower()!="true":
                 raise ProcessingError("Private provider configuration is not ready. No request was made.")
         return Gate(self.store,authority,lambda:self.preview(stage))
@@ -310,7 +344,8 @@ class Pilot:
         self._stage("discovery","running",scope=scope)
         try:
             result=discover(r["topic"],r["keywords"],ManualQueries(r["queries"]),sources,self.store,
-                Options(r["year_from"],r["year_to"],r["candidate_limit"],r["expansion_seeds"],r["min_relevance"]))
+                Options(r["year_from"],r["year_to"],r["candidate_limit"],r["expansion_seeds"],r["min_relevance"],
+                    retrieval_only=bool(self.evidence_options().get("relevance")),legacy_policy=self._legacy_policy()))
         except (ProcessingError,DiscoveryError,OSError,KeyboardInterrupt) as exc:
             self._stage("discovery","interrupted" if isinstance(exc,KeyboardInterrupt) else "failed",scope=scope,
                 error={"category":getattr(exc,"code","local_or_interrupted"),"message":"Successful operation checkpoints and request receipts remain preserved. No automatic retry."})
@@ -330,10 +365,12 @@ class Pilot:
             if value.get("output_sha256")!=signature([value["papers"],value["log"]]):raise ProcessingError("Discovery seed operation changed; expansion stopped.")
             if any(e.get("kind") in {"search","ssrn_search"} for e in value["log"]):papers.extend(paper_from_dict(p) for p in value["papers"])
         r=self.record();eligible=[p for p in papers if type(p.year) is int and r["year_from"]<=p.year<=r["year_to"]]
-        ranked=rank(deduplicate(eligible),r["topic"],r["keywords"])
-        return {paper_id(p) for p in [p for p in ranked if p.relevance_score>=r["min_relevance"]][:r["expansion_seeds"]]}
+        ranked=rank(deduplicate(eligible),r["topic"],r["keywords"],legacy_policy=self._legacy_policy())
+        return {paper_id(p) for p in [p for p in ranked if expansion_eligible(p,r["min_relevance"])][:r["expansion_seeds"]]}
 
     def select(self, ids, reason):
+        if self.evidence_options().get("relevance") and not self._relevance_output():
+            raise ProcessingError("This pilot requires its relevance stage before researcher selection.")
         r=self.record();available={paper_id(paper_from_dict(p)) for p in self.candidates()}
         if (not isinstance(reason,str) or not reason.strip() or not 2<=len(ids)<=r["analysis_target"]
                 or len(set(ids))!=len(ids) or not set(ids)<=available):
@@ -410,7 +447,8 @@ class Pilot:
         self._stage("extraction","completed" if all(e["status"]=="extracted" for e in results) else "partial",output=results)
         return results
 
-    def analyze(self, approval, ledger, *, allow_partial=False):
+    def analyze(self, approval, ledger, *, allow_partial=False, capture_rejected=False):
+        if type(capture_rejected) is not bool:raise ProcessingError("Diagnostic capture requires an explicit boolean opt-in.")
         preview=self.preview("analysis")
         papers={paper_id(p):p for p in self._papers()}
         if any(p["extraction_status"]!="extracted" for p in preview["inputs"]["papers"]) and not allow_partial:
@@ -418,15 +456,19 @@ class Pilot:
         cached=[]
         for item in preview["inputs"]["papers"]:
             p=papers[item["paper_id"]]
-            a=self.store.get("analysis",item["paper_id"],item["analysis_version"],item["input_key"])
-            if a:cached.append({**validate_completion(a,item["paper_id"],self._extraction(p),MODEL,item["segments"]>1 or self.analysis_contract==BOUNDED_CONTRACT),"cache_hit":True})
+            a=self._completed_analysis(item,p)
+            if a:cached.append({**a,'cache_hit':True})
         if len(cached)==len(preview["inputs"]["papers"]):return cached
         gate=self._gate("analysis",approval,ledger);scope=preview["scope_key"];results=[];r=self.record()
+        capture=None
+        if capture_rejected:
+            from analysis.rejected_capture import CaptureExecution
+            capture=CaptureExecution(gate.authority.approval['approval_id'])
         key="synthetic-provider-key" if self.mocked else os.environ["GEMINI_API_KEY"]
         self._stage("analysis","running",scope=scope)
         for item in preview["inputs"]["papers"]:
             paper=papers[item["paper_id"]]
-            e=self._extraction(paper);chunks=segments(e["pages"],size=r["segment_chars"])
+            e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
             def policy(url,params,body,p=paper,i=item,ex=e,ch=chunks):
                 if url!=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent" or params:raise ProcessingError("Analysis model/URL differs from approval.")
                 if signature(body) in i["segment_request_sha256"]:return
@@ -434,22 +476,23 @@ class Pilot:
                 for j,chunk in enumerate(ch):
                     checkpoint=self.store.get("analysis_segment",i["paper_id"],i["segment_version"],_chunk_key(i["input_key"],j,chunk))
                     if not checkpoint:raise ProcessingError("Consolidation requires all original segment checkpoints.")
-                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"]))
+                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"],contract_version=self.analysis_contract))
                 expected=PaperAnalyzer(self.store,None,key,MODEL,request_profile=PROFILE,contract_version=self.analysis_contract).body(
-                    {"paper_title":p.title,"catalog":make_catalog(responses)},SELECTION_SCHEMA,
+                    {"paper_title":p.title,"catalog":make_catalog(responses,contract_version=self.analysis_contract)},SELECTION_SCHEMA,
                     CONSOLIDATION_INSTRUCTION+"\nConsolidation version: "+CONSOLIDATION_VERSION,CONSOLIDATION_OUTPUT_TOKENS)
                 if len(ch)<2 or body!=expected:raise ProcessingError("Analysis request is outside the approved source segments and exact checkpoint consolidation.")
             transport=BoundedTransport(self.store,gate,policy,opener=self.opener)
             try:
                 a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract).analyze(
-                    paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial)
+                    paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial,
+                    **({"diagnostic_capture":capture} if capture is not None else {}))
             except KeyboardInterrupt:
                 self._stage("analysis","interrupted",scope=scope,output=results,error="Interrupted. Inspect checkpoints and immutable request receipts before separately authorizing continuation.")
                 raise
             results.append(a)
             # Available-paper batches continue independent papers; receipts still
             # prevent replay of any failed/uncertain request on restart.
-            if a["status"]!="analyzed" and (not self.available_only or self.analysis_contract==BOUNDED_CONTRACT):break
+            if a["status"]!="analyzed" and (not self.available_only or self.analysis_contract in STRICT_CONTRACTS):break
         complete=len(results)==len(r["selected"]) and all(a["status"]=="analyzed" for a in results)
         self._stage("analysis","completed" if complete else "partial",scope=scope,output=results,
             error=None if complete else {"category":results[-1].get("error_category"),"http_status":results[-1].get("http_status"),"failure_stage":results[-1].get("failure_stage"),"message":"Analysis incomplete; checkpoints preserved. No automatic retry."})
@@ -533,19 +576,23 @@ class Pilot:
             packet=load(sessions,record)
         else:packet=sessions.execution.result(record)
         source=prepare_sources(sessions.service,record)
-        scope=signature([packet["model_result"]["input_key"],r["stages"]["discovery"]["output"],r["selected"],r["selection_reason"]])
+        discovery=self._discovery_output()
+        scope=signature([packet["model_result"]["input_key"],discovery,r["selected"],r["selection_reason"],*self._report_scope_extras()])
         previous=r["stages"].get("reports",{})
         if previous.get("status")=="completed" and previous.get("scope_key")==scope:return previous["output"]
         directory=self.reports_dir/self.ident.removeprefix("pilot-")[:16]/scope[:16]
         run=previous.get("output",{}).get("run") if previous.get("scope_key")==scope and isinstance(previous.get("output"),dict) else None
         if not run:
-            run=build_run(r["topic"],self.store,source["analyses"],discovery=r["stages"]["discovery"]["output"],
+            challenges=self._challenge_results()
+            run=build_run(r["topic"],self.store,source["analyses"],discovery=discovery,
                 exploratory_catalog=source["catalog"],exploratory_result=packet["model_result"],synthetic=r["synthetic"],max_verify=0,
-                execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5","verification":"not_run"})
+                precomputed_verification=challenges,statement_support=self._support_report(),confirmed_identities=r["identities"],
+                execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5",
+                    "verification":("mocked" if r["synthetic"] else "challenge_stage") if challenges else "not_run"})
             from analysis.review import prepare_review
             run["segment_reviews"]=[prepare_review(self.store,item["paper_id"],segment_chars=r["segment_chars"],source_version=item["segment_version"]) for item in self._analysis_plan()]
             run.update(pilot={"pilot_id":self.ident,"selected":r["selected"],"selection_reason":r["selection_reason"],"stages":r["stages"],"model":MODEL,"request_profile":PROFILE})
-            run["execution_notice"]=("SYNTHETIC OFFLINE SOFTWARE DEMONSTRATION. " if r["synthetic"] else "")+"Independent pilot: provisional V5 research; academic interpretation and literature verification remain pending."
+            run["execution_notice"]=("SYNTHETIC OFFLINE SOFTWARE DEMONSTRATION. " if r["synthetic"] else "")+("Independent pilot: provisional V5 research; bounded literature challenge results are model-assessed and academic interpretation remains pending." if challenges else "Independent pilot: provisional V5 research; academic interpretation and literature verification remain pending.")
             if packet["model_result"]["execution_mode"]=="partial_review":
                 run["partial_review"]=packet["run"]["partial_review"]
             self.store.update_run(run)
@@ -570,10 +617,16 @@ class Pilot:
         if not self.record()["queries"]:
             if not permitted("queries"):return wait("queries","requires_approval",self.preview("queries"))
             self.queries(*approvals["queries"])
-        if not self.candidates():
+        if not self._retrieved():
             if not permitted("discovery"):return wait("discovery","requires_approval",self.preview("discovery"))
             self.discover(*approvals["discovery"])
-            if not self.candidates():return wait("discovery","failed_preserved_results_and_receipts")
+            if not self._retrieved():return wait("discovery","failed_preserved_results_and_receipts")
+        if self.evidence_options().get("relevance") and self.relevance_state()!="current":
+            if not self.record()["selected"]:
+                if not permitted("relevance"):return wait("relevance","requires_approval",self.preview("relevance"))
+                self.assess_relevance(*approvals["relevance"])
+                if self.record()["stages"]["relevance"]["status"]!="completed":
+                    return wait("relevance","incomplete_unjudged_papers_remain_in_researcher_review")
         if not self.record()["selected"]:return wait("selection","requires_researcher_selection")
         missing=[p for p in self._papers() if paper_id(p) not in self.record()["identities"]]
         if missing:
@@ -598,6 +651,8 @@ class Pilot:
             r=self.record()
             if not r.get("session_id") or not self._service().sessions._get(r["session_id"]).get("result_reference"):
                 return wait("synthesis","failed_original_preserved_no_automatic_repair")
+        paused=self._advance_evidence(wait,permitted,approvals)
+        if paused is not None:return paused
         self.report()
         return wait("reports","completed_provisional_review_pending")
 
@@ -614,13 +669,14 @@ class Pilot:
             else:uncertain+=1
         return {"pilot_id":self.ident,"topic":r["topic"],"synthetic":r["synthetic"],"selected":r["selected"],
             "stages":{s:{k:v for k,v in r["stages"].get(s,{"status":"not_started"}).items() if k!="output"} for s in STAGES},
+            **self._evidence_summary(),
             "receipt_count":len(receipts),"reserved_attempts":len(reserved),"blocked_allowance_intents":blocked,
             "uncertain_reservations_requiring_inspection":uncertain,
             "real_attempt_reservations":sum(not x["simulated"] for x in reserved),
             "simulated_attempt_reservations":sum(x["simulated"] for x in reserved),"session_id":r.get("session_id"),
             "continuation":r.get("continuation"),
             "reports":r["stages"].get("reports",{}).get("output") if r["stages"].get("reports",{}).get("status")=="completed" else None,
-            "researcher_approved":False,"literature_verification":"not_performed"}
+            "researcher_approved":False,"literature_verification":"bounded_challenge_recorded_provisional" if self._challenge_results() else "not_performed"}
 
 
 def _chunk_key(key,index,chunk):

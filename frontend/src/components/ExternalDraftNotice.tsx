@@ -2,6 +2,10 @@ import type { Bundle } from '../types';
 
 export function ExternalDraftNotice({ bundle }: { bundle: Bundle }) {
   if (!bundle.provenance) return null;
+  if (bundle.provenance.kind === 'audited_gemini_recovery') return <aside className="callout" aria-label="Recovered Gemini analysis provenance">
+    <strong>Recovered Gemini analysis · technical validation passed</strong>
+    <p>The original request failed validation and was recovered through an audited offline policy. Interpretations remain provisional until separately approved. Keep and Save Draft do not approve findings. Literature verification remains pending after human review.</p>
+  </aside>;
   return <aside className="callout" aria-label="External analysis provenance">
     <strong>External ChatGPT-assisted draft</strong>
     <p>These interpretations were imported from external AI assistance. They are not Gemini results or completed automated analyses. Keep and Save Draft do not approve findings. Literature verification remains pending after human review.</p>

@@ -72,7 +72,10 @@ class FixtureResearchModel:
             assessments.append({"paper_id": study["paper_id"],
                 "relationship": "direct_answer" if "confidence" in payload["question"] else "partial_answer",
                 "rationale": "The synthetic answering fixture directly compares the requested outcomes; this is not an academic finding.",
-                "evidence": [{"quote": passage["quote"], "page_number": passage["page_number"]}] if passage else []})
+                "evidence": [{"quote": passage["quote"], "page_number": passage["page_number"]}] if passage else [],
+                # The fixture questions set no population or setting; the study measures the outcome asked about.
+                "same_outcome": "yes", "same_population_or_setting": "yes",
+                "scope_checks": [{"dimension": "outcome", "question_constraint": "decision accuracy", "study_scope": "decision accuracy", "alignment": "same"}]})
         return {"assessments": assessments}
 
 
@@ -131,7 +134,8 @@ def run_demo(data, output, *, excel=False):
     sources = [FixtureSource("openalex", papers[3]), FixtureSource("semantic_scholar", papers[3])]
     run = build_run("SYNTHETIC DEMONSTRATION: AI-assisted venture capital decisions", store, analyses[:3],
                     discovery={"created_at": "synthetic fixture; not a real search", "papers": [p.to_dict() for p in papers[:3]], "counts": {"raw_hits": 3, "unique_in_year_range": 3}},
-                    model=model, sources=sources, verification_approved=True, max_verify=2, synthetic=True)
+                    model=model, sources=sources, verification_approved=True, max_verify=2, synthetic=True,
+                    confirmed_identities={paper_id(p): a["content_hash"] for p, a in zip(papers, analyses)})
     run["api_usage"] = {"real_http_requests": 0, "provider_spend_usd": 0, "note": "All model and search responses are synthetic fixtures."}
     store.update_run(run)
     location = store.local_path("research-runs/" + run["run_id"] + ".json")

@@ -1,5 +1,6 @@
 """Compose persisted stages into a reproducible research run and local exports."""
 
+import json
 import time
 from copy import deepcopy
 
@@ -10,6 +11,8 @@ from processing.records import ProcessingError, now, paper_from_dict, paper_id
 from reporting.excel import export_workbook
 from reporting.html import render_report
 from verification.engine import VERIFICATION_VERSION, verify
+from verification.reuse import current_result
+from verification.support import VERSION as SUPPORT_VERSION, summarize_by_owner
 from .ranking import RUBRIC_VERSION, rank_candidates
 
 
@@ -55,6 +58,23 @@ def exploratory_synthesis(result, catalog):
         "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions." if contract is v4 else "V5 citation identity/role checks do not establish academic support; researcher review is pending."]}
 
 
+def separate_statuses(exploratory_result, synthesis, verification, support_by_owner, rankings):
+    """Five different checks, recorded apart so that passing one never implies another."""
+    partial = bool(exploratory_result and exploratory_result.get("execution_mode") == "partial_review")
+    rank = {r["candidate_id"]: r for r in rankings}
+    output = {}
+    for candidate in synthesis["candidates"]:
+        ident, context = candidate["candidate_id"], candidate.get("exploratory_context") or {}
+        support = (support_by_owner or {}).get(ident)
+        output[ident] = {"structural_validation": "portion_passed_local_checks_in_partial_review" if partial else "passed",
+            "citation_validation": context.get("local_citation_status", "not_recorded"),
+            "statement_support_verification": ("checked_by_model_provisional" if support and not support["verifier_unavailable"] else "incomplete_verifier_unavailable" if support else "not_run"),
+            "statement_support_counts": {k: support[k] for k in ("SUPPORTED", "PARTIALLY_SUPPORTED", "UNSUPPORTED", "UNCERTAIN")} if support else None,
+            "novelty_verification": verification.get(ident, {}).get("status", "not_run"),
+            "human_academic_approval": rank[ident]["human_review_status"]}
+    return output
+
+
 def literature_records(discovery, analyses, verification):
     records = {}
     raw = [*discovery.get("papers", []), *discovery.get("background_papers", []), *discovery.get("excluded_candidates", [])]
@@ -77,7 +97,7 @@ def literature_records(discovery, analyses, verification):
 
 def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(), verification_approved=False,
               max_verify=5, synthetic=False, refresh=False, exploratory_result=None, exploratory_catalog=None,
-              external_reviews=(), execution_provenance=None, verification_cache_store=None):
+              external_reviews=(), execution_provenance=None, verification_cache_store=None, precomputed_verification=None, statement_support=None, confirmed_identities=None):
     started = time.perf_counter()
     if not isinstance(topic, str) or not topic.strip() or not 0 <= max_verify <= 15:
         raise ProcessingError("Provide a topic and a verification limit between zero and fifteen.")
@@ -100,6 +120,12 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     order = {r["candidate_id"]: index for index, r in enumerate(preliminary)}
     selected = sorted(synthesis["candidates"], key=lambda c: order[c["candidate_id"]])
     for index, candidate in enumerate(selected):
+        if precomputed_verification and candidate["candidate_id"] in precomputed_verification:
+            # Produced earlier by a separately approved challenge stage; nothing is requested here,
+            # but its standing is re-derived against the current sources before it is used.
+            verification[candidate["candidate_id"]] = current_result(precomputed_verification[candidate["candidate_id"]], store,
+                                                                     candidate=candidate, confirmed=confirmed_identities)
+            continue
         # Rejected candidates remain visible but never trigger new verification calls.
         rejected = preliminary[order[candidate["candidate_id"]]]["human_review_status"] == "rejected"
         existing = store.get("verification", candidate["candidate_id"])
@@ -107,15 +133,17 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
                 queries=candidate["verification_queries"] or None,
                 approved=verification_approved and index < max_verify and not rejected,
-                refresh=refresh, cache_store=verification_cache_store)
+                refresh=refresh, cache_store=verification_cache_store, confirmed_identities=confirmed_identities)
         elif existing and not verification_approved:
-            verification[candidate["candidate_id"]] = {**existing, "cache_hit": True}
+            # The latest saved verification is shown only with the standing it has under current requirements.
+            verification[candidate["candidate_id"]] = current_result({**existing, "cache_hit": True}, store, candidate=candidate, confirmed=confirmed_identities)
         elif index < max_verify and not rejected and candidate["adequately_supported"]:
             verification[candidate["candidate_id"]] = verify(candidate, store, sources, model=model,
-                approved=verification_approved, refresh=refresh)
+                approved=verification_approved, refresh=refresh, confirmed_identities=confirmed_identities)
         else:
             verification[candidate["candidate_id"]] = verify(candidate, store)
-    rankings = rank_candidates(synthesis["candidates"], verification, store)
+    support_by_owner = summarize_by_owner(statement_support) if statement_support else None
+    rankings = rank_candidates(synthesis["candidates"], verification, store, support_by_owner)
     all_analyses = list(analyses)
     known = {a["paper_id"] for a in all_analyses}
     for value in verification.values():
@@ -144,7 +172,7 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
         "gaps_supported_by_multiple_papers": sum(c["adequately_supported"] for c in synthesis["candidates"]),
         "verification_searches_completed": sum(v["coverage"]["completed"] for v in verification.values()),
         "verification_searches_failed": sum(v["coverage"]["failed"] for v in verification.values()),
-        "already_addressed_candidates": sum(v["status"] == "already_addressed" for v in verification.values()),
+        "already_addressed_candidates": sum(v["status"] in {"already_addressed", "substantially_addressed"} for v in verification.values()),
         "human_rejections": sum(r["human_review_status"] == "rejected" for r in rankings),
         "priority_opportunities": min(5, sum(r["priority_eligible"] for r in rankings)),
         "elapsed_seconds": round(time.perf_counter() - started, 3),
@@ -158,8 +186,13 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
     result = {"topic": topic, "synthetic": synthetic, "discovery_date": discovery.get("created_at"),
               "discovery": discovery, "papers": papers, "analyses": all_analyses, "synthesis": synthesis,
               "verification": verification, "rankings": rankings, "metrics": metrics,
-              "warnings": warnings + synthesis["warnings"],
+              "warnings": warnings + synthesis["warnings"], "confirmed_identities": dict(confirmed_identities or {}),
               "method_versions": {"synthesis": SYNTHESIS_VERSION, "verification": VERIFICATION_VERSION, "ranking": RUBRIC_VERSION}}
+    if statement_support or precomputed_verification:
+        result["review_statuses"] = separate_statuses(exploratory_result, synthesis, verification, support_by_owner, rankings)
+    if statement_support:
+        result["statement_support"] = deepcopy(statement_support)
+        result["method_versions"]["statement_support"] = SUPPORT_VERSION
     if exploratory_catalog is not None:
         provenance = execution_provenance or {"source_material": "stored_external_drafts", "synthesis": "saved_V4" if exploratory_result else "not_run", "verification": "compatible_cache_or_not_run"}
         simulated = bool(exploratory_result and exploratory_result["execution_mode"] == "mocked") or provenance.get("verification") == "mocked"
@@ -177,6 +210,116 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
                 for operation in verification_record["coverage"]["operations"]:
                     operation["simulated"] = True
     return store.save(result)
+
+
+class _SnapshotReviews:
+    """Researcher decisions exactly as a saved run recorded them, for ranking that snapshot again."""
+
+    def __init__(self, rankings):
+        self.history = {r["candidate_id"]: r.get("review_history", []) for r in rankings or [] if isinstance(r, dict)}
+
+    def events(self, kind, ident):
+        return list(self.history.get(ident, [])) if kind == "human_review" else []
+
+
+def current_conclusions(run, store, *, snapshot_reviews=False):
+    """Re-derive a saved run's verification standing, rankings and counts under current requirements.
+
+    Used whenever a saved run is shown again. Needs no model call. The run's saved
+    verification records stay inside each result as history. With snapshot_reviews,
+    rankings keep the researcher decisions the snapshot recorded, so that only the
+    verification-dependent parts of a saved report change.
+    """
+    listed = (run.get("synthesis") or {}).get("candidates") or []
+    candidates = {c["candidate_id"]: c for c in listed}
+    confirmed = run.get("confirmed_identities") or {}
+    run["verification"] = {cid: current_result(value, store, candidate=candidates.get(cid), confirmed=confirmed) for cid, value in (run.get("verification") or {}).items()}
+    support = summarize_by_owner(run["statement_support"]) if run.get("statement_support") else None
+    run["rankings"] = rank_candidates(listed, run["verification"], _SnapshotReviews(run.get("rankings")) if snapshot_reviews else store, support)
+    metrics = run.setdefault("metrics", {})
+    metrics["already_addressed_candidates"] = sum(v["status"] in {"already_addressed", "substantially_addressed"} for v in run["verification"].values())
+    metrics["priority_opportunities"] = min(5, sum(r["priority_eligible"] for r in run["rankings"]))
+    metrics["human_rejections"] = sum(r["human_review_status"] == "rejected" for r in run["rankings"])
+    if "review_statuses" in run:
+        run["review_statuses"] = separate_statuses(run.get("exploratory_result"), run["synthesis"], run["verification"], support, run["rankings"])
+    return run
+
+
+STANDING_CONTRACT = "report-verification-standing-v1"
+HISTORICAL_STATES = {"superseded", "unvalidated"}
+
+
+def verification_evidence(run):
+    """What a run's verification asserts about each source, per question, in a comparable form.
+
+    A question's status alone is not enough: two runs can agree that a question is answered
+    while differing in which sources are verified evidence. This records, for every assessed
+    source, its relationship, evidence tier and identity standing, whether it is provisional
+    or counted, its scope review, and each quotation's location and validation.
+    """
+    result = {}
+    for cid, value in sorted((run.get("verification") or {}).items()):
+        value = value if isinstance(value, dict) else {}
+        sources = []
+        for item in value.get("assessments") or []:
+            if not isinstance(item, dict):
+                sources.append({"unreadable_assessment": True})
+                continue
+            states = item.get("evidence_states") or {}
+            sources.append({"paper_id": item.get("paper_id"), "model_relationship": item.get("model_relationship"), "relationship": item.get("relationship"),
+                            "evidence_tier": item.get("evidence_tier"), "scope": item.get("scope"), "provisional": item.get("provisional"),
+                            "evidence_located": item.get("evidence_located"), "scope_confirmation_required": item.get("scope_confirmation_required"),
+                            "pdf_identity": states.get("pdf_identity"), "novelty_assessment": states.get("novelty_assessment"),
+                            "quotations": [[p.get("quote"), p.get("page_number"), p.get("scope"), p.get("validation_status")] for p in item.get("evidence") or [] if isinstance(p, dict)],
+                            "flags": sorted(item.get("flags") or [])})
+        result[cid] = {"status": value.get("status"), "sources": sorted(sources, key=lambda s: json.dumps(s, sort_keys=True, default=str))}
+    return result
+
+
+def verification_standing(saved, current):
+    """Whether a saved run's verification conclusions still hold, given its re-checked copy from current_conclusions.
+
+    superseded: at least one saved status no longer holds. unvalidated: statuses are
+    unchanged, but a saved source-level assertion no longer holds (verification_evidence
+    differs), or a result could not be checked against its source (for example, missing
+    provenance or an older contract) and the saved record did not already say so.
+    current: every saved status was re-checked and still holds; a saved record that was
+    itself produced by the current re-check, with the same known limitations, counts as
+    current. no_verification_recorded: the run asserts no verification result.
+    """
+    questions = {c["candidate_id"]: c["question"] for c in ((current.get("synthesis") or {}).get("candidates") or [])}
+    before = saved.get("verification") or {}
+    saved_evidence, current_evidence = verification_evidence(saved), verification_evidence(current)
+    changed, unvalidated = [], []
+    for cid, value in sorted((current.get("verification") or {}).items()):
+        check = value.get("reuse_validation") or {}
+        recorded = (before.get(cid) or {}).get("reuse_validation") or {}
+        already_known = recorded.get("contract") == check.get("contract") and set(check.get("issues", [])) <= set(recorded.get("issues", []))
+        row = {"candidate_id": cid, "question": questions.get(cid, cid), "saved_status": (before.get(cid) or {}).get("status"),
+               "current_status": value.get("status"), "issues": check.get("issues", [])}
+        if row["saved_status"] != row["current_status"]:
+            changed.append(row)
+        elif saved_evidence.get(cid) != current_evidence.get(cid) or (not check.get("current") and not already_known):
+            unvalidated.append(row)
+    state = "superseded" if changed else "unvalidated" if unvalidated else "current" if current.get("verification") else "no_verification_recorded"
+    return {"contract": STANDING_CONTRACT, "state": state, "historical": state in HISTORICAL_STATES, "changed": changed, "unvalidated": unvalidated,
+            "saved_already_addressed": sum((v or {}).get("status") in {"already_addressed", "substantially_addressed"} for v in before.values()),
+            "current_already_addressed": (current.get("metrics") or {}).get("already_addressed_candidates", 0)}
+
+
+def standing_notice(standing, created_at=None):
+    """Plain statement of a historical report's verification standing; None when its conclusions still hold."""
+    if not standing["historical"]:
+        return None
+    saved = f"saved on {created_at}" if created_at else "saved earlier"
+    if standing["state"] == "superseded":
+        return (f"HISTORICAL REPORT: SAVED VERIFICATION CONCLUSIONS NO LONGER HOLD. This report was {saved}. Its literature-verification "
+                f"conclusions were re-checked against the current sources and requirements when it was opened, and {len(standing['changed'])} no longer hold. "
+                "Verification statuses shown here are the current ones; the saved ones are listed as history. The original files are preserved "
+                "unchanged and are not served as current exports.")
+    return (f"HISTORICAL REPORT: SAVED VERIFICATION CONCLUSIONS COULD NOT BE VALIDATED. This report was {saved}. {len(standing['unvalidated'])} of its "
+            "literature-verification conclusions could not be checked against their sources under the current requirements (missing provenance or "
+            "an older verification contract). They are not current verified evidence. The original files are preserved unchanged and are not served as current exports.")
 
 
 def export_run(run, directory, *, excel=False, academic=False):

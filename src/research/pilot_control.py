@@ -20,7 +20,7 @@ from research.synthesis_quarantine import signature
 
 VERSION = "independent-pilot-control-v1"
 MODEL = "gemini-3.5-flash-lite"
-MODEL_STAGES = {"queries", "analysis", "synthesis"}
+MODEL_STAGES = {"queries", "analysis", "synthesis", "relevance", "verification_queries", "verification_assessment", "support_check"}
 
 
 def paid_disabled():
@@ -165,7 +165,7 @@ class BoundedTransport(Transport):
             before_attempt=lambda: gate.reserve(self.active), stop_on_unavailable=True,
             opener=opener, timeout=60, sleep=(lambda seconds:None) if gate.authority.mocked else time.sleep)
 
-    def request(self, url, *, params=None, headers=None, body=None, validator=None):
+    def request(self, url, *, params=None, headers=None, body=None, validator=None, rejected_response=None):
         self.policy(url, params, body)
         if body is not None and len(json.dumps(body).encode())>180_000:
             raise ProcessingError("Pilot model request exceeds 180 KB; checkpoints preserved without truncation.")
@@ -181,7 +181,8 @@ class BoundedTransport(Transport):
                 validator(value)
         before = len(self.gate.receipts)
         try:
-            result = super().request(url,params=params,headers=headers,body=body,validator=check)
+            options={"rejected_response":rejected_response} if rejected_response is not None else {}
+            result = super().request(url,params=params,headers=headers,body=body,validator=check,**options)
         except BaseException as exc:
             if len(self.gate.receipts) > before:
                 self.gate.finish("failed_or_interrupted",http_status=getattr(exc,"http_status",None))

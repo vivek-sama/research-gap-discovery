@@ -16,7 +16,13 @@ def review_candidate(store, candidate, decision, comment):
     return store.event("human_review", candidate["candidate_id"], record)
 
 
-def score(candidate, verification, store):
+NOVELTY = {"already_addressed": 1, "partially_addressed": 2, "supported_within_searched_literature": 3, "uncertain": 1,
+           "substantially_addressed": 1, "likely_addressed_scope_confirmation_required": 1, "likely_addressed_fulltext_required": 1, "conflicting_evidence_human_review": 2,
+           "potentially_underexplored": 3, "insufficient_evidence": 1}
+ADDRESSED = {"already_addressed", "substantially_addressed", "likely_addressed_scope_confirmation_required", "likely_addressed_fulltext_required"}
+
+
+def score(candidate, verification, store, support=None):
     history = store.events("human_review", candidate["candidate_id"])
     review_current = bool(history) and history[-1]["candidate_fingerprint"] == stable_id(candidate)
     decision = history[-1]["decision"] if history and (review_current or history[-1]["decision"] == "rejected") else "pending"
@@ -28,10 +34,10 @@ def score(candidate, verification, store):
     strength = 1 if not sources else 2 if len(sources) < 2 else 3 if len(sources) < 3 else 4
     if not candidate["adequately_supported"]:
         strength = min(strength, 2)
-    if len(sources) >= 3 and decision == "approved" and status == "supported_within_searched_literature":
+    if len(sources) >= 3 and decision == "approved" and status in {"supported_within_searched_literature", "potentially_underexplored"}:
         strength = 5
-    novelty = {"already_addressed": 1, "partially_addressed": 2, "supported_within_searched_literature": 3, "uncertain": 1}[status]
-    if status == "supported_within_searched_literature" and decision == "approved" and len(coverage.get("databases", [])) >= 2 and not coverage.get("failed"):
+    novelty = NOVELTY[status]
+    if status in {"supported_within_searched_literature", "potentially_underexplored"} and decision == "approved" and len(coverage.get("databases", [])) >= 2 and not coverage.get("failed"):
         novelty = 4
     feasibility = {"public_data": 3, "student_experiment": 4, "restricted_data": 1, "unknown": 2}[candidate["feasibility_basis"]]
     return {"candidate_id": candidate["candidate_id"], "rubric_version": RUBRIC_VERSION,
@@ -42,12 +48,12 @@ def score(candidate, verification, store):
                 "research_feasibility": {"value": feasibility, "reason": candidate["feasibility_reason"] + " Availability, recruitment and resource assumptions require confirmation."}},
             "uncertainty": candidate["uncertainty"], "human_review_status": decision, "review_history": history,
             "previous_review_requires_refresh": bool(history) and not review_current,
-            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status != "already_addressed",
-            "scores_are_probabilities": False}
+            "priority_eligible": candidate["adequately_supported"] and decision != "rejected" and status not in ADDRESSED and not (support and support.get("blocked") and decision != "approved"),
+            "scores_are_probabilities": False, **({"statement_support": support} if support else {})}
 
 
-def rank_candidates(candidates, verification, store):
-    result = [score(c, verification.get(c["candidate_id"], {}), store) for c in candidates]
+def rank_candidates(candidates, verification, store, support=None):
+    result = [score(c, verification.get(c["candidate_id"], {}), store, (support or {}).get(c["candidate_id"])) for c in candidates]
     # No weighted aggregate: keep the four dimensions independently visible.
     return sorted(result, key=lambda r: (-int(r["priority_eligible"]), -r["scores"]["academic_importance"]["value"],
                                        -r["scores"]["evidence_strength"]["value"], -r["scores"]["apparent_novelty"]["value"],

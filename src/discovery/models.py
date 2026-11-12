@@ -48,6 +48,7 @@ class Paper:
     matched_terms: list[str] = field(default_factory=list)
     relevance_category: str = "unclassified"
     relevance_reasons: list[str] = field(default_factory=list)
+    relevance_assessment: dict | None = None
 
     @property
     def is_ssrn(self):
@@ -64,7 +65,11 @@ class Paper:
         return "pdf_link_available" if self.pdf_urls else "abstract_only" if self.abstract else "metadata_only"
 
     def to_dict(self):
-        return {**asdict(self), "is_ssrn": self.is_ssrn, "access_status": self.access_status}
+        record = {**asdict(self), "is_ssrn": self.is_ssrn, "access_status": self.access_status}
+        # Absent for legacy records, so existing paper digests and cache keys do not change.
+        if record["relevance_assessment"] is None:
+            del record["relevance_assessment"]
+        return record
 
 
 def deduplicate(papers):

@@ -1,6 +1,8 @@
-"""Explainable lexical relevance; SSRN is a preference after topical relevance."""
+"""Retrieval ordering, plus the original pilot's lexical rules for its exact topic only."""
 
 import re
+
+from .relevance import not_assessed
 
 
 STOP = set(
@@ -193,21 +195,41 @@ def classify(title, abstract):
     return "unrelated", ["No meaningful venture or financial-decision context found in metadata"]
 
 
-def rank(papers, topic, keywords=()):
+LEGACY_FROZEN_PILOT = "frozen-five-paper-pilot-lexical-v1"
+
+
+def rank(papers, topic, keywords=(), *, legacy_policy=None):
+    """Order retrieval results.
+
+    Every run receives retrieval ordering with an explicit "not assessed" status:
+    word overlap cannot tell a trading-card paper from a trading-strategy paper, so
+    it may not stand in for relevance. RelevanceAssessor supplies that judgment.
+
+    The historical lexical rules run only when a caller passes LEGACY_FROZEN_PILOT.
+    The pilot grants that for one named frozen run. A topic string never selects it.
+    """
+    if legacy_policy not in {None, LEGACY_FROZEN_PILOT}:
+        raise ValueError("Unknown relevance policy.")
     topic_lower = topic.casefold()
     require_ai = contains(topic_lower, "artificial intelligence") or contains(topic_lower, "ai")
     require_vc = contains(topic_lower, "venture capital") or contains(topic_lower, "vc")
     terms = sorted(set(re.findall(r"\w+", " ".join([topic, *keywords]).casefold())) - STOP)
+    legacy_rules = legacy_policy == LEGACY_FROZEN_PILOT and require_ai and require_vc
 
     for paper in papers:
         title = " ".join(re.findall(r"\w+", paper.title.casefold()))
         text = title + " " + " ".join(re.findall(r"\w+", (paper.abstract or "").casefold()))
         abstract = (paper.abstract or "").casefold()
-        if require_ai and require_vc:
-            paper.relevance_category, paper.relevance_reasons = classify(title, abstract)
-        else:
+        if not legacy_rules:
+            coverage = sum(1 for t in terms if contains(text, t)) / max(1, len(terms))
+            title_coverage = sum(1 for t in terms if contains(title, t)) / max(1, len(terms))
+            paper.matched_terms = [t for t in terms if contains(text, t)]
             paper.relevance_category = "unclassified"
-            paper.relevance_reasons = ["VC direction classifier applies only to the AI/VC topic"]
+            paper.relevance_reasons = ["Keyword overlap only orders retrieval results; relevance has not been assessed"]
+            paper.relevance_assessment = not_assessed(paper, topic, keywords, prior=0.75 * coverage + 0.25 * title_coverage)
+            paper.relevance_score = paper.relevance_assessment["relevance_score"]
+            continue
+        paper.relevance_category, paper.relevance_reasons = classify(title, abstract)
         groups = [g for required, g in ((require_ai, AI), (require_vc, VC)) if required]
 
         # Domain concept matching
@@ -249,16 +271,6 @@ def rank(papers, topic, keywords=()):
             else:
                 # Matches neither domain
                 paper.relevance_score = round(0.15 * coverage + 0.05 * title_coverage, 4)
-        elif len(groups) == 1:
-            group = groups[0]
-            matched = any(contains(text, p) for p in group)
-            if matched:
-                title_match = any(contains(title, p) for p in group)
-                paper.relevance_score = round(min(1.0, 0.70 + (0.10 if title_match else 0.0) + 0.15 * coverage + 0.05 * title_coverage), 4)
-            else:
-                paper.relevance_score = round(0.35 * coverage + 0.15 * title_coverage, 4)
-        else:
-            paper.relevance_score = round(0.75 * coverage + 0.25 * title_coverage, 4)
 
     priorities = {"core": 0, "related": 1, "unclassified": 1, "unrelated": 2}
     return sorted(papers, key=lambda p: (priorities[p.relevance_category], -p.relevance_score, -int(p.is_ssrn), -(p.year or 0), p.title.casefold()))

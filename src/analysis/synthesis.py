@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
+from analysis.schema import QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, quote_limit, source_contract
 from analysis.status import EXTERNAL_REVIEWED_STATUS, usable_analysis
 from processing.records import ProcessingError, now, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, refs, text
@@ -30,6 +31,15 @@ def source_catalog(analyses, store):
         if not usable_analysis(analysis):
             continue
         ident = analysis["paper_id"]
+        if (analysis.get('provenance') or {}).get('kind')=='audited_gemini_recovery':
+            from .recovered import load_source,raw_analysis,VERSION as RECOVERY_VERSION
+            source=load_source(store,ident,analysis.get('source_review_id'))
+            if not source or source['content_hash']!=analysis['content_hash']:
+                raise ProcessingError('Recovered analysis no longer matches its audited source.')
+            if analysis.get('status')=='analyzed':
+                stored=store.get('analysis',ident,RECOVERY_VERSION,source['recovery_import_id'])
+                if raw_analysis(stored)!=raw_analysis(analysis) or stored['provenance']!=analysis['provenance']:
+                    raise ProcessingError('Recovered source claims differ from their immutable import.')
         if analysis.get("status") == EXTERNAL_REVIEWED_STATUS:
             from analysis.external import external_source
             source = external_source(store, ident, analysis.get("source_review_id"))
@@ -52,7 +62,8 @@ def source_catalog(analyses, store):
             for passage in claim.get("evidence", []):
                 page, quote = passage.get("page_number"), passage.get("quote", "")
                 if (type(page) is int and page in pages and isinstance(quote, str) and quote.strip()
-                        and compact(quote) in compact(pages[page]) and len(quote) <= 300):
+                        and compact(quote) in compact(pages[page]) and len(quote) <= quote_limit(source_contract(analysis))
+                        and (source_contract(analysis) not in LONG_QUOTE_CONTRACTS or len(quote.split()) <= 50)):
                     eid = "evidence-" + stable_id(ident, analysis["content_hash"], page, compact(quote))
                     evidence[eid] = {"evidence_id": eid, "paper_id": ident, "quote": quote, "page_number": page,
                                      "source_content_hash": analysis["content_hash"], "validation_status": "verified_quote"}

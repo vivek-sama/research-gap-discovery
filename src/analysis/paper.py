@@ -4,16 +4,21 @@ import json
 import os
 import re
 import sqlite3
+from copy import deepcopy
 
 from discovery.models import DiscoveryError
 from discovery.transport import request_cache_key
 from .evidence import validate_claim, validate_gap, validate_evidence
 from .schema import (ANALYSIS_SCHEMA, validate_response, LEGACY_CONTRACT, BOUNDED_CONTRACT,
-    CONTRACTS, BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
+    CONTRACTS, STRICT_CONTRACTS, RECOVERY_CONTRACT, RECOVERY_INSTRUCTIONS,
+    QUOTATION_CONTRACT, QUOTATION_INSTRUCTIONS, SPAN_CONTRACT, source_contract,
+    BOUNDED_INSTRUCTIONS, bounded_schema, ValidationFailure, issue)
 from .response_validation import parse_json, validate_source_quotes
+from .quote_recovery import recover_quotes
+from . import source_spans
 from .model_provenance import model_provenance
 from .consolidation import CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog, materialize_selection, payload_bytes
-from processing.records import ProcessingError, digest, now, paper_id, stable_id
+from processing.records import ProcessingError, digest, now, paper_id, paper_from_dict, stable_id
 
 
 PROMPT_VERSION = "individual-paper-v2"
@@ -45,10 +50,28 @@ def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profi
         version += ":" + request_profile  # New configurations never reuse historical checkpoints.
     source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
     key = stable_id(extraction["content_hash"], source_text, paper.title, extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+    if contract_version==SPAN_CONTRACT:
+        registry=source_spans.build_registry(paper_id(paper),extraction)
+        key=stable_id(key,source_spans.POLICY,registry['registry_sha256'])
     return version, version + ":" + CONSOLIDATION_VERSION if len(chunks) > 1 else version, key
 
 
-def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars):
+def analysis_segments(paper,extraction,size,contract):
+    chunks=segments(extraction['pages'],size=size)
+    if contract==SPAN_CONTRACT:
+        return source_spans.span_chunks(source_spans.build_registry(paper_id(paper),extraction),chunks)
+    return chunks
+
+
+def analysis_payload(paper,extraction,chunk,index,total,contract):
+    if contract==SPAN_CONTRACT:
+        return source_spans.request_payload(paper,extraction,chunk,index,total,
+            source_spans.build_registry(paper_id(paper),extraction))
+    return {"paper_title":paper.title,"scope":extraction['analysis_scope'],"segment":index+1,
+            "segments":total,"source_fragments":chunk}
+
+
+def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars, *, contract_version=LEGACY_CONTRACT):
     """Legacy response-only checkpoints remain valid; supplied lineage must match."""
     expected = {"paper_id": ident, "source_pdf_hash": extraction["content_hash"],
                 "extraction_version": extraction["extraction_version"], "segment_chars": segment_chars,
@@ -56,7 +79,14 @@ def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_ch
                 "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunks[index]]}
     if any(k in checkpoint and checkpoint[k] != value for k, value in expected.items()):
         raise AnalysisFailure("Saved segment lineage does not match the original PDF/extraction and input key; no checkpoint was resubmitted.", "checkpoint_mismatch")
-    return validate_response(checkpoint["response"])
+    value=validate_response(checkpoint["response"], contract_version=contract_version)
+    if contract_version==SPAN_CONTRACT:
+        registry=source_spans.build_registry(ident,extraction)
+        restored,audit=source_spans.materialize(checkpoint.get('span_selection_response'),registry,extraction,
+            [f['span_id'] for f in chunks[index]])
+        if restored!=value or audit!=checkpoint.get('source_span_audit'):
+            raise AnalysisFailure('Saved source-span selections or provenance changed; no checkpoint was reused.','checkpoint_mismatch')
+    return value
 
 
 def cached_consolidation(cached, catalog):
@@ -80,7 +110,11 @@ def request_body(payload, schema, instruction, max_tokens, *, contract_version=L
                                  "responseMimeType": "application/json", "responseSchema": schema}}
 
 
-def validate_completion(cached, ident, extraction, model, strict_citations):
+def validate_completion(cached, ident, extraction, model, strict_citations, *, expected_contract=None):
+    contract = source_contract(cached)
+    if (expected_contract==SPAN_CONTRACT or cached.get('prompt_version')==SPAN_CONTRACT) and (
+            cached.get('prompt_version')!=SPAN_CONTRACT or contract!=SPAN_CONTRACT):
+        raise AnalysisFailure('Completed analysis has an incompatible source-span contract.','cache_validation')
     expected = {"paper_id": ident, "status": "analyzed", "content_hash": extraction["content_hash"],
                 "extraction_version": extraction["extraction_version"], "model": model}
     if any(cached.get(k) != v for k, v in expected.items()):
@@ -93,12 +127,44 @@ def validate_completion(cached, ident, extraction, model, strict_citations):
             fields = ("question", "kind", "reason_unanswered") if role == "gaps" else ("text",)
             value = {k: claim[k] for k in fields}
             value["evidence"] = [{k: e[k] for k in ("quote", "page_number")} for e in claim["evidence"]]
-            if strict_citations and any(e["validation_status"] != "verified_quote" for e in validate_evidence(value["evidence"], extraction["pages"], ident, extraction["content_hash"])):
+            if strict_citations and any(e["validation_status"] != "verified_quote" for e in validate_evidence(value["evidence"], extraction["pages"], ident, extraction["content_hash"], contract_version=contract)):
                 raise AnalysisFailure("Completed consolidation cache has invalid source citations; no new completion or provider call was made.", "cache_validation")
             restored.append(value)
         raw[role] = restored[0] if role == "research_objective" else restored
-    validate_response(raw)
+    validate_response(raw, contract_version=contract)
+    if contract==SPAN_CONTRACT:
+        _validate_span_completion(cached,extraction,raw)
     return cached
+
+
+def _validate_span_completion(cached,extraction,raw):
+    try:
+        registry=source_spans.build_registry(cached['paper_id'],extraction)
+        source=cached['source_span_audit'];size=cached['segment_chars']
+        if type(size) is not int or not 1000<=size<=96000:raise ValueError()
+        chunks=analysis_segments(paper_from_dict(cached['paper']),extraction,size,SPAN_CONTRACT)
+        if (source['registry_sha256']!=registry['registry_sha256'] or source['policy']!=source_spans.POLICY
+                or source['source_extraction_sha256']!=registry['source_extraction_sha256']
+                or len(source['segments'])!=len(chunks) or cached.get('researcher_approved') is not False
+                or cached.get('substantive_verification_status')!='pending_researcher_review'):
+            raise ValueError()
+        responses=[]
+        for i,row in enumerate(source['segments']):
+            value,audit=source_spans.materialize(row['selection_response'],registry,extraction,[f['span_id'] for f in chunks[i]])
+            if row['segment_number']!=i+1 or row['audit']!=audit:raise ValueError()
+            responses.append(value)
+        if len(responses)==1:expected=responses[0]
+        else:
+            catalog=make_catalog(responses,contract_version=SPAN_CONTRACT)
+            expected,_=materialize_selection(cached['consolidation']['selected_ids'],catalog)
+        if expected!=raw:raise ValueError()
+        for role in source_spans.ROLES:
+            claims=[cached[role]] if role=='research_objective' else cached[role]
+            if any(c.get('human_review_required') is not True or
+                    c.get('evidentiary_relevance')!='pending_researcher_review' for c in claims):
+                raise ValueError()
+    except (ProcessingError,KeyError,TypeError,ValueError):
+        raise AnalysisFailure('Source-span cache differs from its immutable source selections; no result was reused.','cache_validation') from None
 
 
 def segments(pages, *, size=SEGMENT_CHARS, max_segments=MAX_SEGMENTS):
@@ -157,11 +223,22 @@ class PaperAnalyzer:
         self.contract_version = contract_version
         self.last_model_provenance = None
         self.last_finish_reason = None
+        self.last_quote_recovery = []
+        self._rejected_capture = None
+        self._span_registry = None
+        self._span_extraction = None
+        self.last_span_selection = None
 
     def body(self, payload, schema=None, instruction=None, max_tokens=8192):
-        bounded=self.contract_version==BOUNDED_CONTRACT
-        if schema is None:schema=bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])]) if bounded else ANALYSIS_SCHEMA
-        if instruction is None:instruction=BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS
+        bounded=self.contract_version in STRICT_CONTRACTS
+        if schema is None:
+            schema=(source_spans.response_schema() if self.contract_version==SPAN_CONTRACT else
+                    bounded_schema([f["page_number"] for f in payload.get("source_fragments",[])],contract_version=self.contract_version) if bounded else ANALYSIS_SCHEMA)
+        if instruction is None:
+            instruction=(source_spans.INSTRUCTIONS if self.contract_version==SPAN_CONTRACT else
+                         QUOTATION_INSTRUCTIONS if self.contract_version==QUOTATION_CONTRACT else
+                         RECOVERY_INSTRUCTIONS if self.contract_version==RECOVERY_CONTRACT
+                         else BOUNDED_INSTRUCTIONS if bounded else INSTRUCTIONS)
         value = request_body(payload, schema, instruction, max_tokens,contract_version=self.contract_version)
         if self.request_profile:
             from research.model_test import FLASH_LITE_PROFILE, wire_body
@@ -189,27 +266,50 @@ class PaperAnalyzer:
                 [issue("$.candidates[0].content","invalid_response_envelope",{"structured_text":True},None)]) from None
         if validate:
             try:
-                validate(value)
+                checked = validate(value)
+                if isinstance(checked, dict):
+                    value = checked
             except ProcessingError as exc:
                 diagnostics=getattr(exc,"diagnostics",[]) or [issue("$","response_validation",{"valid_selection":True},value)]
                 raise AnalysisFailure(diagnostics[0]["path"]+": "+diagnostics[0]["category"],getattr(exc,"code","response_validation"),diagnostics) from None
         return value
 
     def _request_json(self, payload, *, schema=None, instruction=None, max_tokens=8192, validate=validate_response):
+        body=self.body(payload, schema, instruction, max_tokens)
+        if self._rejected_capture is not None:
+            try:self._rejected_capture.request_identity(body)
+            except Exception:pass
+        capture = {"rejected_response":self._rejected_capture} if self._rejected_capture is not None else {}
         response = self.transport.request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-            headers={"x-goog-api-key": self.api_key}, body=self.body(payload, schema, instruction, max_tokens),
-            validator=lambda value: self._parse_json(value, validate))
+            headers={"x-goog-api-key": self.api_key}, body=body,
+            validator=lambda value: self._parse_json(value, validate), **capture)
         value = self._parse_json(response, validate)  # Also validate transports supplied by callers/tests.
         self.last_model_provenance = model_provenance(self.model, response)
         return value
 
     def _generate(self, payload):
-        check=(lambda v:validate_source_quotes(v,payload["source_fragments"])) if self.contract_version==BOUNDED_CONTRACT else validate_response
+        self.last_quote_recovery = []
+        self.last_span_selection = None
+        if self.contract_version==SPAN_CONTRACT:
+            def select(value):
+                canonical,audit=source_spans.materialize(value,self._span_registry,self._span_extraction,
+                    [s['span_id'] for s in payload['source_spans']])
+                validate_source_quotes(canonical,self._span_extraction['pages'],contract_version=SPAN_CONTRACT)
+                self.last_span_selection={'selection_response':deepcopy(value),'audit':audit}
+                return canonical
+            return self._request_json(payload,validate=select)
+        def recover(value):
+            corrected, audit = recover_quotes(value, payload["source_fragments"])
+            if audit:self.last_quote_recovery = audit
+            return corrected
+        check=(recover if self.contract_version==RECOVERY_CONTRACT else
+               (lambda v:validate_source_quotes(v,payload["source_fragments"],contract_version=self.contract_version))
+               if self.contract_version in STRICT_CONTRACTS else validate_response)
         return check(self._request_json(payload,validate=check))
 
     def _consolidate(self, paper, responses, ident, segment_version, content_key, *, before_request=None):
-        catalog = make_catalog(responses)
+        catalog = make_catalog(responses,contract_version=self.contract_version)
         payload = {"paper_title": paper.title, "catalog": catalog}
         if payload_bytes(payload) > 180000:
             raise ProcessingError("Consolidation catalog exceeds its bound; checkpoints preserved without truncation.")
@@ -240,7 +340,8 @@ class PaperAnalyzer:
         return response, audit
 
     def analyze(self, paper, extraction, *, approved=False, free_tier_confirmed=False,
-                submission_authorized=False, allow_partial=False):
+                submission_authorized=False, allow_partial=False, diagnostic_capture=None):
+        self._rejected_capture = None
         ident = paper_id(paper)
         base = {"paper_id": ident, "paper": paper.to_dict(), "model": self.model,
                 "requested_model": self.model,
@@ -251,6 +352,8 @@ class PaperAnalyzer:
         if self.request_profile:
             base["request_profile"] = self.request_profile
         stage = "source_validation"
+        recovery_audits = []
+        span_audits = []
         def require_approval():
             if os.getenv("ENABLE_PAID_API", "false").lower() not in {"false", "0", ""}:
                 raise AnalysisFailure("Paid API usage is disabled; no analysis requests were made.", "authorization")
@@ -263,35 +366,53 @@ class PaperAnalyzer:
             if status != "extracted" and not (status == "partial" and allow_partial):
                 raise ProcessingError("No complete extracted PDF text; partial text requires explicit opt-in. Abstract-only papers are never represented as full-text analyses.")
             pages = extraction["pages"]
-            chunks = segments(pages, size=self.segment_chars)
+            chunks = analysis_segments(paper,extraction,self.segment_chars,self.contract_version)
+            if self.contract_version==SPAN_CONTRACT:
+                self._span_registry=source_spans.build_registry(ident,extraction)
+                self._span_extraction=extraction
             checksum = extraction["content_hash"]
             if extraction.get("pdf_path"):
                 path = self.store.local_path(extraction["pdf_path"])
                 if not path.is_file() or path.stat().st_size > 30 * 1024 * 1024 or digest(path.read_bytes()) != checksum:
                     raise ProcessingError("Source PDF changed or is unavailable; reimport and extract before analysis.")
             version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, self.segment_chars, self.model, self.request_profile,contract_version=self.contract_version)
+            if diagnostic_capture is not None:
+                try:
+                    self._rejected_capture=diagnostic_capture.bind(ident,self.contract_version,extraction,self.model,self.api_key)
+                except Exception:
+                    pass  # Unavailable diagnostics never change research validation.
             cached = self.store.get("analysis", ident, analysis_version, content_key) or self.store.get("analysis", ident, version, content_key)
             if cached:
-                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version==BOUNDED_CONTRACT), "cache_hit": True}
+                return {**validate_completion(cached, ident, extraction, self.model, len(chunks) > 1 or self.contract_version in STRICT_CONTRACTS,expected_contract=self.contract_version), "cache_hit": True}
             raw_segments, model_sources = [], []
             for index, chunk in enumerate(chunks):
                 stage = "segment_analysis"
                 chunk_key = stable_id(content_key, index, chunk)
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
-                    value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars)
-                    if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(value,chunks[index])
+                    value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars,contract_version=self.contract_version)
+                    if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(value,chunks[index],contract_version=self.contract_version)
+                    segment_recovery = checkpoint.get("quote_recovery_audit", [])
+                    span_selection=({'selection_response':checkpoint['span_selection_response'],'audit':checkpoint['source_span_audit']}
+                        if self.contract_version==SPAN_CONTRACT else None)
                     provenance = checkpoint.get("model_provenance", {"requested_model": self.model, "provider_reported_model": None, "reported_model_source": "not recorded in legacy checkpoint"})
                 else:
                     require_approval()
-                    value = self._generate({"paper_title": paper.title, "scope": extraction["analysis_scope"],
-                                            "segment": index + 1, "segments": len(chunks), "source_fragments": chunk})
+                    value = self._generate(analysis_payload(paper,extraction,chunk,index,len(chunks),self.contract_version))
                     # Persist completed segments, so a later quota failure is resumable.
                     provenance = self.last_model_provenance
+                    segment_recovery = self.last_quote_recovery
+                    recovery_record = {"quote_recovery_audit":segment_recovery} if self.contract_version==RECOVERY_CONTRACT else {}
+                    span_selection=self.last_span_selection
+                    if self.contract_version==SPAN_CONTRACT:
+                        recovery_record.update(span_selection_response=span_selection['selection_response'],source_span_audit=span_selection['audit'])
                     self.store.put("analysis_segment", ident, version, chunk_key, {"response": value, "model_provenance": provenance,
                         "segment_number": index + 1, "total_segments": len(chunks), "source_pdf_hash": checksum,
                         "extraction_version": extraction["extraction_version"], "segment_chars": self.segment_chars,
-                        "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk]})
+                        "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk], **recovery_record})
+                recovery_audits.extend({**a,"segment_number":index+1,"source_pdf_hash":checksum,
+                    "extraction_version":extraction["extraction_version"]} for a in segment_recovery)
+                if span_selection is not None:span_audits.append({'segment_number':index+1,**span_selection})
                 raw_segments.append(value)
                 model_sources.append(provenance)
             if len(raw_segments) == 1:
@@ -301,17 +422,27 @@ class PaperAnalyzer:
                 stage = "consolidation"
                 final, consolidation = self._consolidate(paper, raw_segments, ident, version, content_key, before_request=require_approval)
             stage = "evidence_validation"
-            validate_response(final)
-            if self.contract_version==BOUNDED_CONTRACT:validate_source_quotes(final,pages)
-            validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum)}
+            validate_response(final,contract_version=self.contract_version)
+            if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(final,pages,contract_version=self.contract_version)
+            validated = {"research_objective": validate_claim(final["research_objective"], pages, ident, checksum,contract_version=self.contract_version)}
             for key in ("main_findings", "limitations", "future_research"):
-                validated[key] = [validate_claim(item, pages, ident, checksum) for item in final[key]]
-            validated["gaps"] = [validate_gap(gap, pages, ident, checksum) for gap in final["gaps"]]
+                validated[key] = [validate_claim(item, pages, ident, checksum,contract_version=self.contract_version) for item in final[key]]
+            validated["gaps"] = [validate_gap(gap, pages, ident, checksum,contract_version=self.contract_version) for gap in final["gaps"]]
             if len(chunks) > 1 and invalid_citations(validated):
                 base.update(validated)  # Keep diagnostics visible, never as a usable completion artifact.
                 raise AnalysisFailure("Selected consolidation citations do not match the original physical PDF pages. Check source evidence or use explicit researcher review; no completed analysis was saved.", "invalid_citations")
             warnings = list(extraction.get("warnings", []))
             warnings.append("Quote matching verifies text location only. Findings, explicit attribution, inferred questions and importance require human review.")
+            if self.contract_version==RECOVERY_CONTRACT:
+                base["quote_recovery_audit"] = recovery_audits
+                if recovery_audits:
+                    warnings.append("Source-verified quotations were mechanically shortened without removing distinct wording; inspect quote_recovery_audit and original source offsets. Researcher approval remains pending.")
+            if self.contract_version==SPAN_CONTRACT:
+                base.update(segment_chars=self.segment_chars,researcher_approved=False,
+                    substantive_verification_status='pending_researcher_review',
+                    source_span_audit={'policy':source_spans.POLICY,'registry_sha256':self._span_registry['registry_sha256'],
+                        'source_extraction_sha256':self._span_registry['source_extraction_sha256'],'segments':span_audits})
+                warnings.append('Deterministic source spans verify authenticity only. Evidentiary relevance and author attribution are not independently verified; researcher review is pending.')
             base.update(**validated, status="analyzed", content_hash=checksum,
                         analysis_id="analysis-" + stable_id(ident, analysis_version, content_key), consolidation=consolidation,
                         extraction_version=extraction["extraction_version"], segments=len(chunks),
@@ -334,8 +465,15 @@ class PaperAnalyzer:
             base["validation_diagnostics"]=getattr(exc,"diagnostics",[])
             base["validation_context"]={"requested_model":self.model,"request_profile":self.request_profile,
                 "analysis_contract":self.contract_version,"provider_finish_reason":self.last_finish_reason}
+            if diagnostic_capture is not None:
+                base["diagnostic_capture"]=(self._rejected_capture.result if self._rejected_capture is not None
+                    else {"status":"not_captured","reason":"diagnostic_context_unavailable"})
             try:
                 return self.store.event("analysis", ident, base)
             except (OSError, sqlite3.Error):
                 base["warnings"].append("Failure history could not be saved because local storage is unavailable. Existing successful records were not replaced.")
                 return base
+        finally:
+            self._rejected_capture = None  # Consent belongs to this invocation, never later analyzer reuse.
+            self._span_registry = None
+            self._span_extraction = None

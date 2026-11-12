@@ -4,6 +4,7 @@ export const roleNames = { research_objective: 'Research objective', main_findin
 export const wording = (value: Interpretation) => value.question || value.text || '';
 export const date = (value?: string | null) => value && !Number.isNaN(new Date(value).getTime()) ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Date not recorded';
 export const humanize = (value: string) => value.replaceAll('_', ' ').replace(/^./, x => x.toUpperCase());
+export const originLabel = (value: string) => value.startsWith('Technically validated Gemini analysis recovered offline') ? 'Recovered Gemini analysis' : value.startsWith('External ChatGPT') ? 'External ChatGPT assistance' : value;
 export const publicationLabel = (values?: string[]) => (values || ['unknown']).map(v => (({ published_version_reported_peer_review_unverified: 'Published version · peer review unverified', synthetic_fixture: 'Synthetic fixture', unknown: 'Publication status not recorded' } as Record<string, string>)[v] || humanize(v))).join(', ');
 export const itemKey = (item: ReviewItem) => item.source_claim_ids.join(':');
 

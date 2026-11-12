@@ -119,6 +119,10 @@ def export_workbook(run, path):
             ["Derived identity", run["exploratory_result"]["derived_id"]]])
     for ident, v in run["verification"].items():
         sheets["Verification"].append([ident, v["status"], v["reason"], v["coverage"], v["assessments"], v.get("errors", [])])
+    if run.get("statement_support"):
+        sheets["Statement support"] = [["Statement ID", "Opportunity", "Statement", "Classification", "Verifier reported", "Disposition", "Explanation", "Not established", "Automatic checks", "Reviewer model", "Human approval"]]
+        for row in run["statement_support"]["results"]:
+            sheets["Statement support"].append([row["statement_id"], row["owner_id"], row["statement_text"], row["support_classification"], row["verifier_reported_classification"], row["review_disposition"], row["explanation"], row["unsupported_elements"], [f["check"] for f in row["deterministic_flags"]], row["reviewer_model"], row["human_academic_approval"]])
         for event in v["coverage"]["operations"]:
             sheets["Search audit"].append([ident, event["query"], event["provider"], event["kind"], event["timestamp"], event["status"], event.get("results"), event.get("error")])
         for assessment in v["assessments"]:

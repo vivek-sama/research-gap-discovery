@@ -11,10 +11,10 @@ from uuid import uuid4
 from .consolidation import ROLES, make_catalog, restore_claim
 from .evidence import FIELD_CLAIM, compact, validate_claim, validate_gap
 from .model_provenance import response_model
-from .paper import MAX_SEGMENTS, segments, checkpoint_version_parts
-from .schema import validate_response
+from .paper import MAX_SEGMENTS, segments, analysis_segments, analysis_keys, validate_checkpoint, checkpoint_version_parts
+from .schema import validate_response, source_contract, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT
 from .status import REVIEWED_STATUS, EXTERNAL_REVIEWED_STATUS
-from processing.records import ProcessingError, digest, now, stable_id
+from processing.records import ProcessingError, digest, now, stable_id, paper_from_dict
 
 
 REVIEW_VERSION = "segment-researcher-review-v1"
@@ -66,6 +66,10 @@ def duplicate_hints(claims):
 
 
 def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
+    from .recovered import load_source,VERSION as RECOVERED_VERSION
+    if source_version is None or source_version==RECOVERED_VERSION:
+        recovered=load_source(store,ident)
+        if recovered:return recovered
     from .external import external_source
     external = external_source(store, ident)
     if external and source_version is None:
@@ -92,9 +96,11 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
         extraction = store.get("extraction", ident, version=extraction_version, content_hash=acquired["content_hash"])
         if not extraction:
             continue
-        chunks = segments(extraction["pages"], size=segment_chars)
+        chunks = analysis_segments(paper_from_dict(acquired["paper"]),extraction,segment_chars,prompt)
         source_text = [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]]
         key = stable_id(acquired["content_hash"], source_text, acquired["paper"]["title"], extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+        if prompt==SPAN_CONTRACT:
+            _,_,key=analysis_keys(paper_from_dict(acquired["paper"]),extraction,chunks,segment_chars,requested,request_profile,contract_version=prompt)
         by_key = {row["key"]: row for row in rows if row["version"] == version}
         selected = []
         for index, chunk in enumerate(chunks):
@@ -102,7 +108,8 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
             if checkpoint_key not in by_key:
                 continue
             row = by_key[checkpoint_key]
-            original = validate_response(row["record"]["response"])
+            original = (validate_checkpoint(row["record"],ident,extraction,chunks,index,segment_chars,contract_version=prompt) if prompt==SPAN_CONTRACT else
+                validate_response(row["record"]["response"],contract_version=source_contract({"prompt_version":prompt})))
             reported = set(model_lookup.get(stable_id(original), set()))
             recorded_model = row["record"].get("model_provenance", {}).get("provider_reported_model")
             if recorded_model:
@@ -112,7 +119,8 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
                 "response_digest": stable_id(original), "original_response": deepcopy(original),
                 "page_fragments": [{k: f[k] for k in ("page_number", "start", "end")} for f in chunk],
                 "requested_model": requested, "provider_reported_models": sorted(reported),
-                "prompt_version": prompt, "extraction_version": extraction_version})
+                "prompt_version": prompt, "extraction_version": extraction_version,
+                **({"span_selection_response":deepcopy(row["record"]["span_selection_response"]),"source_span_audit":deepcopy(row["record"]["source_span_audit"])} if prompt==SPAN_CONTRACT else {})})
         if selected:
             matches.append((version, extraction, selected, len(chunks)))
     if len(matches) > 1:
@@ -126,17 +134,18 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
                 "extraction_warnings": extraction.get("warnings", []),
                 "content_hash": acquired["content_hash"], "pdf_path": acquired["pdf_path"]}
     version, extraction, saved, total = matches[0]
+    contract = source_contract({"source_checkpoint_version":version})
     bundle_id = "segment-review-" + stable_id(ident, acquired["content_hash"], version, segment_chars,
                                                 [(s["checkpoint_key"], s["response_digest"]) for s in saved])
     # Keep complete original claims separate when a union would exceed the paper
     # schema's three-passage bound. The review must remain available in that case.
-    catalog = make_catalog([s["original_response"] for s in saved])
+    catalog = make_catalog([s["original_response"] for s in saved],contract_version=contract)
     for cid, value in list(catalog["claims"].items()):
         if len(value["evidence_ids"]) <= 3:
             continue
         del catalog["claims"][cid]
         for number in value["segments"]:
-            one = make_catalog([saved[number - 1]["original_response"]])
+            one = make_catalog([saved[number - 1]["original_response"]],contract_version=contract)
             for single_id, single in one["claims"].items():
                 if single["role"] != value["role"] or any(single.get(k) != v for k, v in value.items() if k not in {"evidence_ids", "segments"}):
                     continue
@@ -148,7 +157,7 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
     claims = []
     for cid, value in catalog["claims"].items():
         original = restore_claim(cid, value["role"], catalog)
-        checked = validate_gap(original, extraction["pages"], ident, acquired["content_hash"]) if value["role"] == "gaps" else validate_claim(original, extraction["pages"], ident, acquired["content_hash"])
+        checked = validate_gap(original, extraction["pages"], ident, acquired["content_hash"],contract_version=contract) if value["role"] == "gaps" else validate_claim(original, extraction["pages"], ident, acquired["content_hash"],contract_version=contract)
         sources = [saved[n - 1] for n in value["segments"]]
         claims.append({"claim_id": "claim-" + stable_id(bundle_id, cid), "role": value["role"],
             "original": original, "source_segments": [s["segment_number"] for s in sources],
@@ -157,6 +166,10 @@ def prepare_review(store, ident, *, segment_chars=48000, source_version=None):
     evidence_pages = sorted({e["page_number"] for claim in claims for e in claim["original"]["evidence"]})
     analysis_key = stable_id(acquired["content_hash"], [{"page_number": p["page_number"], "text": p["text"]} for p in extraction["pages"]],
                              acquired["paper"]["title"], extraction["analysis_scope"], segment_chars, MAX_SEGMENTS)
+    if contract==SPAN_CONTRACT:
+        _,_,analysis_key=analysis_keys(paper_from_dict(acquired["paper"]),extraction,
+            analysis_segments(paper_from_dict(acquired["paper"]),extraction,segment_chars,contract),segment_chars,
+            saved[0]["requested_model"],checkpoint_version_parts(version)[3],contract_version=contract)
     completed = any(row["key"] == analysis_key and row["record"].get("status") == "analyzed"
                     and row["record"].get("content_hash") == acquired["content_hash"]
                     and row["record"].get("extraction_version") == extraction["extraction_version"]
@@ -236,11 +249,14 @@ def apply_review(store, document, *, approve=False):
             validation_shape["research_objective"] = proposed
         else:
             validation_shape[item["role"]] = [proposed]
-        validate_response(validation_shape)
+        validate_response(validation_shape,contract_version=source_contract(bundle))
         changed = len(ids) > 1 or proposed != sources[ids[0]]["original"]
         if changed and not comment.strip():
             raise ProcessingError("Edits, attribution changes and merged questions require a reviewer explanation.")
-        checked = validate_gap(proposed, extraction["pages"], ident, bundle["content_hash"]) if item["role"] == "gaps" else validate_claim(proposed, extraction["pages"], ident, bundle["content_hash"])
+        checked = validate_gap(proposed, extraction["pages"], ident, bundle["content_hash"],contract_version=source_contract(bundle)) if item["role"] == "gaps" else validate_claim(proposed, extraction["pages"], ident, bundle["content_hash"],contract_version=source_contract(bundle))
+        if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+            notes=[note for cid in ids for note in sources[cid].get('review_concerns',[])]
+            checked['warnings']=list(dict.fromkeys([*checked['warnings'],*notes]))
         if item["decision"] == "select":
             if selected_ids.intersection(ids):
                 raise ProcessingError("An original claim is selected twice; explicitly consolidate or deselect duplicates.")
@@ -294,6 +310,12 @@ def apply_review(store, document, *, approve=False):
         "literature_verification_status": "not_performed", "validation_status": "researcher_approved_quote_locations_rechecked",
         "warnings": ["Researcher-reviewed segment interpretations; not automatically completed AI full-paper consolidation.",
                      "Researcher approval does not establish literature novelty or independent benchmark accuracy."], "errors": []}
+    if source_contract(bundle) in LONG_QUOTE_CONTRACTS:
+        analysis["source_analysis_contract"] = source_contract(bundle)
+    if bundle.get('provenance',{}).get('kind')=='audited_gemini_recovery':
+        analysis.update(provenance=deepcopy(bundle['provenance']),review_concerns=deepcopy(bundle['review_concerns']),
+            recovery_import_id=bundle['recovery_import_id'],analysis_scope='researcher_reviewed_recovered_analysis',
+            model='researcher-reviewed recovered Gemini analysis',warnings=[*analysis['warnings'],*bundle['warnings']])
     if bundle.get("provenance", {}).get("kind") == "external_chatgpt_draft":
         analysis.update(status=EXTERNAL_REVIEWED_STATUS, analysis_scope="researcher_reviewed_external_draft",
                         model="external ChatGPT assistance; model identity not independently verified",
@@ -312,6 +334,8 @@ def apply_review(store, document, *, approve=False):
             value["validation_status"] = "researcher_approved_quote_locations_rechecked"
             value["human_review_required"] = False
             value["researcher_approved"] = True
+            if source_contract(bundle)==SPAN_CONTRACT:
+                value["evidentiary_relevance"]="researcher_attested_support_not_independently_verified"
             value["source_claim_ids"] = item["source_claim_ids"]
             value["review_revision_id"] = revision_id
             value["review_notes"] = item["comment"]
@@ -326,6 +350,9 @@ def apply_review(store, document, *, approve=False):
 def review_source(store, ident, source_id):
     """Resolve explicit external lineage or legacy checkpoints through one gate."""
     from .external import external_source
+    if source_id.startswith('recovered-review-'):
+        from .recovered import load_source
+        return load_source(store,ident,source_id)
     if source_id.startswith("external-review-"):
         return external_source(store, ident, source_id)
     return store.get("segment_review_source", ident, REVIEW_VERSION, source_id)

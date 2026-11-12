@@ -8,10 +8,12 @@ from processing.records import ProcessingError
 
 
 class JSONModel:
-    def __init__(self, transport, api_key, model, *, approved=False, sharing_authorized=False, free_tier_confirmed=False):
+    def __init__(self, transport, api_key, model, *, approved=False, sharing_authorized=False, free_tier_confirmed=False, minimal_profile=False):
         self.transport, self.api_key, self.model = transport, api_key, model
         self.approved, self.sharing_authorized = approved, sharing_authorized
         self.free_tier_confirmed = free_tier_confirmed
+        # The tested Flash-Lite profile sends no temperature; GeminiQueries does the same.
+        self.minimal_profile = minimal_profile
 
     def generate(self, prompt_version, instruction, payload, schema, *, max_output_tokens=16384, thinking_budget=None):
         if not self.approved or not self.sharing_authorized or not self.free_tier_confirmed:
@@ -24,6 +26,8 @@ class JSONModel:
             raise ProcessingError("Structured-output token limit must be between 1 and 16,384.")
         generation = {"temperature": 0.1, "maxOutputTokens": max_output_tokens,
                       "responseMimeType": "application/json", "responseSchema": schema}
+        if self.minimal_profile:
+            del generation["temperature"]
         if thinking_budget is not None:
             if type(thinking_budget) is not int or not 0 <= thinking_budget <= 24576:
                 raise ProcessingError("Thinking budget must be a bounded nonnegative integer.")

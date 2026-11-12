@@ -7,9 +7,9 @@ from .consolidation import (CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, 
                             SELECTION_SCHEMA, make_catalog, payload_bytes)
 from .evidence import validate_evidence
 from .paper import (PaperAnalyzer, analysis_keys, cached_consolidation,
-                    request_body, segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
+                    request_body, segments, analysis_segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
 from .status import usable_analysis
-from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT
+from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT, STRICT_CONTRACTS
 from discovery.transport import request_cache_key
 from processing.records import ProcessingError, digest, paper_from_dict, stable_id
 
@@ -61,9 +61,9 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                       source_pdf_hash=acquired["content_hash"], segment_chars=segment_chars)
         if source_version and extraction["extraction_version"] != extraction_version:
             raise ProcessingError("Saved extraction version does not match the checkpoint version.")
-        chunks = segments(extraction["pages"], size=segment_chars)
-        report["expected_segments"] = len(chunks)
         paper = paper_from_dict(acquired["paper"])
+        chunks = analysis_segments(paper,extraction,segment_chars,prompt)
+        report["expected_segments"] = len(chunks)
         version, analysis_version, content_key = analysis_keys(paper, extraction, chunks, segment_chars, model or "unconfigured",request_profile,contract_version=prompt)
         report["input_key"] = content_key
         saved = {r["key"]: r["record"] for r in rows if r["version"] == version}
@@ -75,7 +75,7 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                 missing.append(index + 1)
                 continue
             try:
-                responses.append(validate_checkpoint(saved[key], ident, extraction, chunks, index, segment_chars))
+                responses.append(validate_checkpoint(saved[key], ident, extraction, chunks, index, segment_chars,contract_version=prompt))
             except (ProcessingError, ValueError, TypeError, KeyError):
                 invalid.append(index + 1)
         report.update(successful_checkpoints=len(responses), missing_segments=missing, invalid_segments=invalid,
@@ -92,11 +92,11 @@ def diagnose(store, ident, *, segment_chars=48000, source_version=None, model=No
                                                   and reviewed.get("extraction_version") == extraction["extraction_version"])
         complete = store.get("analysis", ident, analysis_version, content_key) or store.get("analysis", ident, version, content_key)
         if complete and usable_analysis(complete):
-            validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt==BOUNDED_CONTRACT)
+            validate_completion(complete, ident, extraction, model, len(chunks) > 1 or prompt in STRICT_CONTRACTS,expected_contract=prompt)
             report["completed_analysis"] = True
         if responses:
-            catalog = make_catalog(responses)
-            checked = validate_evidence(list(catalog["evidence"].values()), extraction["pages"], ident, acquired["content_hash"])
+            catalog = make_catalog(responses,contract_version=prompt)
+            checked = validate_evidence(list(catalog["evidence"].values()), extraction["pages"], ident, acquired["content_hash"],contract_version=prompt)
             report.update(catalog_valid=True, candidate_claims=len(catalog["claims"]),
                           catalog_digest=stable_id(catalog),
                           distinct_supporting_passages=len(checked), invalid_citations=sum(e["validation_status"] != "verified_quote" for e in checked))

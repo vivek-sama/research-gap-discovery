@@ -1,6 +1,7 @@
 """Practical local commands; network access and provider submission are explicit."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -24,8 +25,8 @@ from processing.config import data_directory
 from processing.records import ProcessingError, ProcessingStore, paper_id
 from .config import load_environment
 from .model import JSONModel
-from .ranking import rank_candidates, review_candidate
-from .workflow import build_run, export_run
+from .ranking import review_candidate
+from .workflow import build_run, current_conclusions, export_run
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,11 +92,14 @@ def main(argv=None):
                 review_candidate(store, candidate, args.decision, args.comment)
                 print("Decision recorded; all prior decisions retained. Regenerate the report to display it.")
                 return 0
-            run["rankings"] = rank_candidates(run["synthesis"]["candidates"], run["verification"], store)
-            run["metrics"]["priority_opportunities"] = min(5, sum(r["priority_eligible"] for r in run["rankings"]))
-            run["metrics"]["human_rejections"] = sum(r["human_review_status"] == "rejected" for r in run["rankings"])
+            # A saved run is not re-exported as it was: identity and scope are re-checked first.
+            current_conclusions(run, store)
             run_ident = str(UUID(run["run_id"]))
-            print(json.dumps(export_run(run, ROOT / "reports" / run_ident, excel=args.excel), indent=2))
+            directory = ROOT / "reports" / run_ident
+            if directory.is_dir() and any(directory.iterdir()):
+                # Earlier exports are preserved; a regenerated report gets its own new folder.
+                directory = directory / ("regenerated-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+            print(json.dumps(export_run(run, directory, excel=args.excel), indent=2))
             return 0
         if not 1 <= args.max_papers <= 50 or not 0 <= args.max_verify <= 15:
             raise ProcessingError("Use 1-50 papers and 0-15 verified candidates; start with 4-5 papers.")
@@ -128,7 +132,7 @@ def main(argv=None):
         if args.paper_id and not set(args.paper_id) <= set(available):
             raise ProcessingError("One or more selected paper identifiers are absent from the input export.")
         selected = rank([p for ident, p in available.items() if not args.paper_id or ident in args.paper_id], args.topic, args.keyword)[:args.max_papers]
-        analyses, processing = [], []
+        analyses, processing, confirmed = [], [], {}
         downloader = PublicPDFDownloader(max_requests=args.pdf_limit)
         for paper in selected:
             acquired = Acquirer(store, downloader).acquire(paper, approved=args.approve_downloads)
@@ -144,8 +148,11 @@ def main(argv=None):
             processing.append({"paper_id": paper_id(paper), "acquisition": acquired["status"], "extraction": extraction["status"], "analysis": analysis["status"], "errors": analysis.get("errors", [])})
             if usable_analysis(analysis):
                 analyses.append(analysis)
+                if args.confirm_paper_match:
+                    # The researcher's confirmation applies to these exact acquired bytes only.
+                    confirmed[paper_id(paper)] = analysis["content_hash"]
         run = build_run(args.topic, store, analyses, discovery=discovery, model=model, sources=sources,
-                        verification_approved=args.approve_live, max_verify=args.max_verify, refresh=args.refresh_verification)
+                        verification_approved=args.approve_live, max_verify=args.max_verify, refresh=args.refresh_verification, confirmed_identities=confirmed)
         run["processing"] = processing
         run["metrics"]["total_processing_seconds"] = round(time.perf_counter() - command_started, 3)
         run["api_usage"] = {"gemini_http_attempts": gemini.requests, "metadata_http_attempts": metadata.requests,

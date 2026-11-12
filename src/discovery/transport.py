@@ -41,7 +41,7 @@ class Transport:
         self.before_attempt = before_attempt
         self.stop_on_unavailable = stop_on_unavailable
 
-    def request(self, url, *, params=None, headers=None, body=None, validator=None):
+    def request(self, url, *, params=None, headers=None, body=None, validator=None, rejected_response=None):
         parsed = urlsplit(url)
         if parsed.scheme != "https" or parsed.hostname not in self.HOSTS or parsed.query or parsed.username:
             raise DiscoveryError("Only documented provider HTTPS endpoints are allowed.")
@@ -75,13 +75,21 @@ class Transport:
             try:
                 with self.opener(request, timeout=self.timeout) as response:
                     raw = response.read(10_000_001)
-                if len(raw) > 10_000_000:
-                    raise DiscoveryError("Provider response exceeded the metadata size limit.")
-                payload = json.loads(raw)
-                if not isinstance(payload, dict) or "error" in payload:
-                    raise DiscoveryError("Provider returned an invalid or error JSON object.")
-                if validator:
-                    validator(payload)  # Never cache malformed/truncated or invalid model selections.
+                try:
+                    if len(raw) > 10_000_000:
+                        raise DiscoveryError("Provider response exceeded the metadata size limit.")
+                    payload = json.loads(raw)
+                    if not isinstance(payload, dict) or "error" in payload:
+                        raise DiscoveryError("Provider returned an invalid or error JSON object.")
+                    if validator:
+                        validator(payload)  # Never cache malformed/truncated or invalid model selections.
+                except Exception as exc:
+                    if rejected_response is not None:
+                        try:
+                            rejected_response(raw, exc)  # Exact body bytes, never headers or a reconstructed object.
+                        except Exception:
+                            pass  # Diagnostic failure must not replace validation or trigger a retry.
+                    raise
                 self.store.cache(key, payload)
                 return payload
             except HTTPError as exc:

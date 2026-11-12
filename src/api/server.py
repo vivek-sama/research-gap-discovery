@@ -187,6 +187,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, service.page(ident, int(page), params.get("quote", [""])[0]))
                 callback = service.history if suffix == "history" else service.review if suffix in {"analysis", "review"} else service.paper
                 return self._json(200, callback(ident))
+            if match := re.fullmatch(r"/api/reports/(report-[a-f0-9]{32})/current-excel", path):
+                raw = service.report_current_workbook(match.group(1))
+                self._headers(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", len(raw),
+                              extra={"Content-Disposition": 'attachment; filename="research-workbook-current.xlsx"'})
+                if self.command != "HEAD":
+                    self.wfile.write(raw)
+                return
             if match := re.fullmatch(r"/api/reports/(report-[a-f0-9]{32})/(html|excel)", path):
                 ident, format = match.groups()
                 if format == "html":

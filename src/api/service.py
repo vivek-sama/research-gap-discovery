@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from analysis.evidence import compact, validate_evidence
 from analysis.review import REVIEW_VERSION, apply_review, artifact_rows, draft_document, prepare_review
-from analysis.schema import validate_response
+from analysis.schema import validate_response, quote_limit, source_contract
 from analysis.status import REVIEWED_STATUSES, latest_analysis, usable_analysis
 from processing.records import ProcessingError, ProcessingStore, digest, paper_from_dict, paper_id, stable_id
 from research.segment_review import export_review_packet
@@ -275,11 +275,12 @@ class ResearchService:
 
     def evidence(self, ident, body):
         strict_keys(body, {"evidence"})
-        validate_response({"research_objective": {"text": "Evidence check", "evidence": body["evidence"]},
-                           "main_findings": [], "limitations": [], "future_research": [], "gaps": []})
         bundle = self.bundle(ident)
+        contract = source_contract(bundle)
+        validate_response({"research_objective": {"text": "Evidence check", "evidence": body["evidence"]},
+                           "main_findings": [], "limitations": [], "future_research": [], "gaps": []},contract_version=contract)
         extraction = self.store.get("extraction", ident, bundle.get("extraction_version"), bundle.get("content_hash")) or {}
-        return {"evidence": validate_evidence(body["evidence"], extraction.get("pages", []), ident, bundle.get("content_hash"))}
+        return {"evidence": validate_evidence(body["evidence"], extraction.get("pages", []), ident, bundle.get("content_hash"),contract_version=contract)}
 
     def page(self, ident, page_number, quote=""):
         self._pdf(ident)
@@ -288,10 +289,10 @@ class ResearchService:
         page = next((p for p in extraction.get("pages", []) if p["page_number"] == page_number), None)
         if not page:
             raise APIError("That physical PDF page is not available in the saved extraction.", 404)
-        if not isinstance(quote, str) or len(quote) > 300:
-            raise APIError("Use a saved quotation of at most 300 characters.")
+        if not isinstance(quote, str) or len(quote) > quote_limit(source_contract(bundle)):
+            raise APIError(f"Use a saved quotation of at most {quote_limit(source_contract(bundle))} characters.")
         highlight = None
-        validation = validate_evidence([{"page_number": page_number, "quote": quote}], [page], ident, bundle.get("content_hash"))[0] if quote else None
+        validation = validate_evidence([{"page_number": page_number, "quote": quote}], [page], ident, bundle.get("content_hash"),contract_version=source_contract(bundle))[0] if quote else None
         if validation and validation["validation_status"] == "verified_quote":
             normalized, positions = [], []
             for word in re.finditer(r"\S+", page["text"]):
@@ -325,6 +326,9 @@ class ResearchService:
         run = next(self._runs(), None)
         if not run:
             return {"source": self.source, "opportunities": [], "run_date": None}
+        from research.workflow import current_conclusions
+        # Saved verification is shown with its current standing, never as originally stored.
+        run = current_conclusions(deepcopy(run), self.store)
         ranking = {r["candidate_id"]: r for r in run.get("rankings", [])}
         return {"source": self.source, "run_date": run["created_at"], "opportunities": [
             {**c, "ranking": ranking.get(c["candidate_id"]), "verification": run.get("verification", {}).get(c["candidate_id"]),
@@ -334,7 +338,7 @@ class ResearchService:
     def reports(self):
         known = self.metadata()
         run_lookup = {r["run_id"]: r for r in self._runs()}
-        result, files, documents = [], {}, {}
+        result, files, documents, runs, standings = [], {}, {}, {}, {}
         # Serve named reports only when a saved run establishes their provenance.
         for path in self.reports_dir.glob("**/research-report.html"):
             directory = path.parent
@@ -352,7 +356,9 @@ class ResearchService:
                 if run["run_id"] not in run_lookup:
                     continue
                 saved_run = run_lookup[run["run_id"]]
-                document = report_document(saved_run, topic=self.source["topic"])
+                # A saved report is shown with its verification re-checked now; its files stay as saved.
+                current_run, standing = self._report_standing(saved_run)
+                document = self._label_report(report_document(current_run, topic=self.source["topic"]), standing)
                 ident = "report-" + stable_id(self.source_id, str(directory.relative_to(self.reports_dir)))
                 available = {"html": path}
                 workbook = directory / "research-workbook.xlsx"
@@ -361,6 +367,7 @@ class ResearchService:
                 if any(not p.resolve().is_relative_to(self.reports_dir) for p in available.values()):
                     continue
                 files[ident] = available
+                runs[ident], standings[ident] = current_run, standing
                 document["technical_appendix"]["fields"].append({"label": "Original report directory", "value": str(directory.relative_to(self.reports_dir))})
                 documents[ident] = document
                 result.append({"report_id": ident, "created_at": run["created_at"], "topic": run.get("topic", "Saved research report"),
@@ -368,13 +375,42 @@ class ResearchService:
                                "title": document["title"], "report_kind": document["kind"], "review_status": document["state"],
                                "approved_questions": document["counts"]["approved_questions"], "question_formulations": document["counts"]["original_question_formulations"],
                                "history_group": document["history_group"], "content_signature": document["content_signature"],
-                               "viewer_url": f"#/reports/{ident}",
-                               "html_url": f"/api/reports/{ident}/html", "excel_url": f"/api/reports/{ident}/excel" if "excel" in available else None})
+                               "viewer_url": f"#/reports/{ident}", "verification_standing": standing["state"], "historical_verification": standing["historical"],
+                               "html_url": f"/api/reports/{ident}/html", "current_excel_url": f"/api/reports/{ident}/current-excel",
+                               # A historical workbook is never offered as the current export.
+                               "excel_url": (f"/api/reports/{ident}/current-excel" if standing["historical"] else f"/api/reports/{ident}/excel") if "excel" in available else None})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         self._report_files = files
         self._report_documents = documents
+        self._report_runs, self._report_standings = runs, standings
         return sorted(result, key=lambda r: r["created_at"], reverse=True)
+
+    def _report_standing(self, saved_run):
+        """A re-checked copy of a saved run and whether its saved verification conclusions still hold."""
+        from research.workflow import current_conclusions, standing_notice, verification_standing
+        current = current_conclusions(deepcopy(saved_run), self.store, snapshot_reviews=True)
+        standing = verification_standing(saved_run, current)
+        standing["notice"] = standing_notice(standing, saved_run.get("created_at"))
+        if standing["notice"]:
+            current["warnings"] = [standing["notice"], *current.get("warnings", [])]
+        return current, standing
+
+    @staticmethod
+    def _label_report(document, standing):
+        """Mark a historical report wherever it is read: title, notice, summary and audit fields."""
+        from reporting.research_report import VERIFICATION
+        document["verification_standing"] = {k: v for k, v in standing.items() if k != "notice"}
+        label = lambda status: VERIFICATION.get(status, status or "not recorded")
+        if standing["historical"]:
+            document["title"] += " (historical: saved verification superseded)" if standing["state"] == "superseded" else " (historical: saved verification not validated)"
+            document["notice"] = standing["notice"] + " " + document["notice"]
+            document["summary"][0:0] = [standing["notice"]] + [
+                f"Saved conclusion for \u201c{row['question']}\u201d: {label(row['saved_status'])}. Current standing: {label(row['current_status'])}."
+                for row in standing["changed"] + standing["unvalidated"]]
+        document["technical_appendix"]["fields"].append({"label": "Verification standing when opened", "value": standing["state"].replace("_", " ") + (
+            "; saved conclusions are history only" if standing["historical"] else "; saved conclusions re-checked and still hold" if standing["state"] == "current" else "")})
+        return document
 
     def report_view(self, ident):
         reports = self.reports()
@@ -391,7 +427,21 @@ class ResearchService:
         path = self._report_files.get(ident, {}).get(format)
         if not path or not path.resolve().is_relative_to(self.reports_dir):
             raise APIError("That report is not available for the active data source.", 404)
+        if self._report_standings[ident]["historical"]:
+            raise APIError("This saved workbook records literature-verification conclusions that no longer meet the current source-identity or scope "
+                           f"requirements, so it is not served as a current export. The original file is preserved unchanged. Download a workbook "
+                           f"regenerated from the re-checked conclusions at /api/reports/{ident}/current-excel, or open the report to see the current standing.", 409)
         return path
+
+    def report_current_workbook(self, ident):
+        """A workbook regenerated on request from the re-checked run. Nothing is written to the report library."""
+        import tempfile
+        self.report_view(ident)
+        run = deepcopy(self._report_runs[ident])
+        run["warnings"] = ["Workbook regenerated on request from the saved run with re-checked verification conclusions. "
+                           "It is not the original saved workbook, which is preserved unchanged.", *run.get("warnings", [])]
+        with tempfile.TemporaryDirectory() as folder:
+            return Path(export_workbook(run, Path(folder) / "research-workbook.xlsx")).read_bytes()
 
     def generate_report(self, body):
         strict_keys(body, {"excel"})

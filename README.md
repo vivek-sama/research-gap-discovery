@@ -26,9 +26,32 @@ documents bounded multi-source acquisition, offline restart inspection and reuse
 of unchanged paper analyses in explicitly reviewed research updates.
 
 The [individual-paper validation repair](docs/paper-analysis-validation.md) adds
-content-free field diagnostics and the separately versioned `individual-paper-v3`
-generation contract. Select it explicitly for new pilot analysis; historical
+content-free field diagnostics and the separately versioned `individual-paper-v5`
+contract with 400-character / 50-word quotations and unchanged source checks.
+It supports a separately approved single-paper analysis stage. Select it explicitly;
+historical
 requests, caches and spent allowances remain unchanged. No live test is authorized.
+
+[Opt-in rejected-response diagnostics](docs/rejected-paper-diagnostics.md) can
+preserve exact failed paper-response bytes in bounded, user-private LocalAppData
+storage outside OneDrive. Capture is disabled by default and requires the explicit
+per-execution `--capture-rejected-response` flag; it never authorizes a live call.
+
+[Page-local source-span evidence](docs/source-span-evidence.md) adds the opt-in
+`individual-paper-v6` contract: Gemini selects supplied passage IDs and Python
+retrieves exact quotations and physical pages. Source authenticity and substantive
+researcher review remain separate. Historical contracts and allowances are preserved;
+the documented preview and regression tests are offline.
+
+[Offline literal-prefix recovery](docs/offline-span-recovery.md) can revalidate a
+preserved v6 response under a separate, explicit policy. It produces an untrusted
+review preview and audit trail without changing v6 behavior, creating a trusted
+analysis, consuming an allowance or making a provider request.
+
+[Audited recovered-paper import](docs/recovered-paper-import.md) connects an
+explicitly authorized reconstruction to existing provisional analysis and review
+storage. Perazzo's technical import is complete; academic approval remains pending.
+The guide explains access, provenance, review concerns and remaining-paper readiness.
 
 The [independent-pilot backend](docs/independent-pilot-backend.md) now connects
 discovery, explicit paper selection, permitted PDF processing, new bounded paper
