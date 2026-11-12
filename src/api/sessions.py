@@ -295,21 +295,17 @@ class ResearchSessions:
         self.detail(ident)  # Revalidate current sources, immutable reference and specs.
         if not record["result_reference"]:
             raise APIError("This session has no compatible research results to export.", 409)
-        from research.workflow import export_run
-        # Exported verification conclusions are the re-checked ones, and are recorded so a later download can be re-checked too.
+        from research.workflow import export_run, verification_evidence
+        # Exported verification is the re-checked one. What it asserts about each source is recorded, so a later download can be re-checked source by source.
         run = self._current_export_run(self._export_source(record))
         directory = self.store.data_dir / "exports" / uuid4().hex
         directory.mkdir(parents=True)
         export_run(run, directory, excel=True, academic=True)
         export_id = "export-" + directory.name
         self.store.put("session_export", export_id, "v1", ident, {"session_id": ident, "directory": directory.relative_to(self.store.data_dir).as_posix(),
-                                                                  "verification_statuses": self._statuses(run)})
+                                                                  "verification_evidence": verification_evidence(run)})
         return {"html_url": f"/api/research-sessions/{ident}/exports/{export_id}/html",
             "excel_url": f"/api/research-sessions/{ident}/exports/{export_id}/excel"}
-
-    @staticmethod
-    def _statuses(run):
-        return {cid: (value or {}).get("status") for cid, value in sorted((run.get("verification") or {}).items())}
 
     def _current_export_run(self, run):
         from research.workflow import current_conclusions
@@ -337,14 +333,16 @@ class ResearchSessions:
         session = self._get(ident)
         stale = APIError("This export records literature-verification conclusions that no longer meet, or can no longer be checked against, the current "
                          "source-identity or scope requirements. The file is preserved unchanged but is not served as current. Export the session again for the current standing.", 409)
+        from research.workflow import verification_evidence
+        # Served only while every source-level verification assertion it exported still holds.
+        # An export without that record (made before this check) is refused if there is anything to verify.
+        exported = record.get("verification_evidence")
         if not session.get("result_reference"):
-            if record.get("verification_statuses") != {}:  # recorded conclusions, or an older export, cannot be re-checked
+            if exported != {}:
                 raise stale
         else:
-            source = self._export_source(session)
-            # An export made before this check wrote the statuses as saved.
-            exported = record.get("verification_statuses", self._statuses(source))
-            if self._statuses(self._current_export_run(source)) != exported:
+            current = verification_evidence(self._current_export_run(self._export_source(session)))
+            if (exported is None and current) or (exported is not None and exported != current):
                 raise stale
         return self.store.local_path(record["directory"]) / ("research-report.html" if kind == "html" else "research-workbook.xlsx")
 

@@ -1,5 +1,6 @@
 """Compose persisted stages into a reproducible research run and local exports."""
 
+import json
 import time
 from copy import deepcopy
 
@@ -248,18 +249,47 @@ STANDING_CONTRACT = "report-verification-standing-v1"
 HISTORICAL_STATES = {"superseded", "unvalidated"}
 
 
+def verification_evidence(run):
+    """What a run's verification asserts about each source, per question, in a comparable form.
+
+    A question's status alone is not enough: two runs can agree that a question is answered
+    while differing in which sources are verified evidence. This records, for every assessed
+    source, its relationship, evidence tier and identity standing, whether it is provisional
+    or counted, its scope review, and each quotation's location and validation.
+    """
+    result = {}
+    for cid, value in sorted((run.get("verification") or {}).items()):
+        value = value if isinstance(value, dict) else {}
+        sources = []
+        for item in value.get("assessments") or []:
+            if not isinstance(item, dict):
+                sources.append({"unreadable_assessment": True})
+                continue
+            states = item.get("evidence_states") or {}
+            sources.append({"paper_id": item.get("paper_id"), "model_relationship": item.get("model_relationship"), "relationship": item.get("relationship"),
+                            "evidence_tier": item.get("evidence_tier"), "scope": item.get("scope"), "provisional": item.get("provisional"),
+                            "evidence_located": item.get("evidence_located"), "scope_confirmation_required": item.get("scope_confirmation_required"),
+                            "pdf_identity": states.get("pdf_identity"), "novelty_assessment": states.get("novelty_assessment"),
+                            "quotations": [[p.get("quote"), p.get("page_number"), p.get("scope"), p.get("validation_status")] for p in item.get("evidence") or [] if isinstance(p, dict)],
+                            "flags": sorted(item.get("flags") or [])})
+        result[cid] = {"status": value.get("status"), "sources": sorted(sources, key=lambda s: json.dumps(s, sort_keys=True, default=str))}
+    return result
+
+
 def verification_standing(saved, current):
     """Whether a saved run's verification conclusions still hold, given its re-checked copy from current_conclusions.
 
     superseded: at least one saved status no longer holds. unvalidated: statuses are
-    unchanged but at least one could not be checked against its source (for example,
-    missing provenance or an older contract) and the saved record did not already say so.
+    unchanged, but a saved source-level assertion no longer holds (verification_evidence
+    differs), or a result could not be checked against its source (for example, missing
+    provenance or an older contract) and the saved record did not already say so.
     current: every saved status was re-checked and still holds; a saved record that was
     itself produced by the current re-check, with the same known limitations, counts as
     current. no_verification_recorded: the run asserts no verification result.
     """
     questions = {c["candidate_id"]: c["question"] for c in ((current.get("synthesis") or {}).get("candidates") or [])}
     before = saved.get("verification") or {}
+    saved_evidence, current_evidence = verification_evidence(saved), verification_evidence(current)
     changed, unvalidated = [], []
     for cid, value in sorted((current.get("verification") or {}).items()):
         check = value.get("reuse_validation") or {}
@@ -269,7 +299,7 @@ def verification_standing(saved, current):
                "current_status": value.get("status"), "issues": check.get("issues", [])}
         if row["saved_status"] != row["current_status"]:
             changed.append(row)
-        elif not check.get("current") and not already_known:
+        elif saved_evidence.get(cid) != current_evidence.get(cid) or (not check.get("current") and not already_known):
             unvalidated.append(row)
     state = "superseded" if changed else "unvalidated" if unvalidated else "current" if current.get("verification") else "no_verification_recorded"
     return {"contract": STANDING_CONTRACT, "state": state, "historical": state in HISTORICAL_STATES, "changed": changed, "unvalidated": unvalidated,
