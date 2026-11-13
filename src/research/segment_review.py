@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from analysis.review import REVIEW_VERSION, apply_review, draft_document, prepare_review, review_source
+from analysis.review import apply_review, draft_document, prepare_review, review_source
 from analysis.status import latest_analysis, usable_analysis
 from processing.config import data_directory
 from processing.records import ProcessingError, ProcessingStore

@@ -19,7 +19,7 @@ from analysis import exploratory_crosspaper as crosspaper_contract
 from analysis.exploratory import ValidationIssue, check_schema
 from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
 
-from analysis.exploratory import (INSTRUCTION, LABEL, MODEL, SCHEMA, STATUS, VERSION, build_catalog, validate_synthesis)
+from analysis.exploratory import LABEL, MODEL, STATUS, build_catalog
 from analysis.external import read_document
 from discovery.budget import AttemptLedger
 from discovery.models import DiscoveryError
