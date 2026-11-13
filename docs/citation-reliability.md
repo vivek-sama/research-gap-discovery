@@ -181,5 +181,5 @@ npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend run test:browser
 ```
 
-See [the independent-pilot readiness assessment](independent-pilot-readiness.md)
+See [the independent-pilot readiness assessment](history/independent-pilot-readiness.md)
 for the next experiment's source-access, integration and authorization blockers.

@@ -2,8 +2,8 @@
 
 The end-to-end workflow is implemented with bounded discovery, individual-paper
 analysis, cross-paper synthesis, counterevidence verification, review and local
-exports. Research accuracy remains under evaluation. See the [complete workflow](research-intelligence.md)
-and the historical [Milestone 2](milestone-2-paper-processing.md) for commands,
+exports. Research accuracy remains under evaluation. See the [complete workflow](history/research-intelligence.md)
+and the historical [Milestone 2](history/milestone-2-paper-processing.md) for commands,
 records, bounds and limitations.
 
 ## Data flow
@@ -125,4 +125,4 @@ First develop against the AI-in-venture-capital paper; modular boundaries are in
 - Review has no API client or credential-loading path. Technical reports and
   optional workbooks can expose provisional evidence while confirmed downstream
   results exclude unapproved segment interpretations. See the
-  [review guide](offline-segment-review.md) for commands and limitations.
+  [review guide](history/offline-segment-review.md) for commands and limitations.
