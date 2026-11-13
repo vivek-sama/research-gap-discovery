@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 from discovery.clients import openalex_paper, semantic_paper, unpaywall_paper
 from discovery.models import normalize_doi, normalized_title
 from processing.acquisition import validate_pdf
-from processing.records import ProcessingError, digest, paper_from_dict, paper_id
+from processing.records import ProcessingError, digest, paper_id
 from research.synthesis_quarantine import signature
 
 PLAN_VERSION = "academic-fulltext-sources-v1"

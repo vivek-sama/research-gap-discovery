@@ -52,7 +52,9 @@ def exploratory_synthesis(result, catalog):
             "human_review_status": "pending", "verification_status": "uncertain",
             "warnings": ["External source drafts and cross-paper inference are unapproved. Quote location does not establish meaning.",
                 "Importance and feasibility use conservative existing-rubric baselines until independently assessed."]})
-    return {"methodology_version": contract.VERSION, "prompt_version": contract.VERSION,
+    # A saved result keeps the version it was produced under; it is not relabelled as the current contract.
+    version = result["version"] if result is not None else contract.VERSION
+    return {"methodology_version": version, "prompt_version": version, "validation_rules_version": v5.rules_label(version) if contract is v5 else None,
         "model": result["requested_model"] if result else None, "catalog": source, "candidates": candidates,
         "status": "partial_review_not_validated_synthesis" if result and result.get("execution_mode") == "partial_review" else "validated_exploratory_pending_review" if result else "not_run",
         "warnings": ["Exploratory source drafts are not completed Gemini paper analyses or researcher-approved conclusions." if contract is v4 else "V5 citation identity/role checks do not establish academic support; researcher review is pending."]}
@@ -203,6 +205,8 @@ def build_run(topic, store, analyses, *, discovery=None, model=None, sources=(),
             api_usage={"real_http_requests": 0 if not verification_approved or provenance["verification"] == "mocked" else None,
                 "note": "Saved-data/offline orchestration is separate from the originating synthesis request. Verification execution is recorded explicitly."})
         result["method_versions"]["synthesis"] = synthesis["methodology_version"]
+        if synthesis.get("validation_rules_version"):
+            result["method_versions"]["synthesis_validation_rules"] = synthesis["validation_rules_version"]
         for verification_record in verification.values():
             verification_record["execution_mode"] = provenance["verification"]
             if provenance["verification"] == "mocked":

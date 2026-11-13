@@ -7,9 +7,9 @@ from .consolidation import (CONSOLIDATION_OUTPUT_TOKENS, CONSOLIDATION_VERSION, 
                             SELECTION_SCHEMA, make_catalog, payload_bytes)
 from .evidence import validate_evidence
 from .paper import (PaperAnalyzer, analysis_keys, cached_consolidation,
-                    request_body, segments, analysis_segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
+                    analysis_segments, validate_checkpoint, validate_completion, checkpoint_version_parts)
 from .status import usable_analysis
-from .schema import CONTRACTS, LEGACY_CONTRACT, BOUNDED_CONTRACT, STRICT_CONTRACTS
+from .schema import CONTRACTS, LEGACY_CONTRACT, STRICT_CONTRACTS
 from discovery.transport import request_cache_key
 from processing.records import ProcessingError, digest, paper_from_dict, stable_id
 

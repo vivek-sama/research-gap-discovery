@@ -4,7 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
-from analysis.schema import QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, quote_limit, source_contract
+from analysis.schema import LONG_QUOTE_CONTRACTS, quote_limit, source_contract
 from analysis.status import EXTERNAL_REVIEWED_STATUS, usable_analysis
 from processing.records import ProcessingError, now, stable_id
 from research.contracts import STRING, STRINGS, array, items, keys, obj, refs, text

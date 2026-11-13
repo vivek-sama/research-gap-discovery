@@ -53,6 +53,8 @@ class QuarantineStore:
             "request_version": self.contract.VERSION, "input_key": self.input_key, "created_at": now(),
             "source_catalog_sha256": signature(self.catalog), "source_catalog": deepcopy(self.catalog),
             "response_sha256": signature(value), "structured_response": deepcopy(value), "diagnostics": safe}
+        if hasattr(self.contract, "VALIDATION_RULES_VERSION"):
+            record["validation_rules_version"] = self.contract.VALIDATION_RULES_VERSION
         encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         if not excludes_credentials(encoded, self.api_key):
             diagnostics["quarantine_status"] = "credential_excluded"
@@ -75,7 +77,8 @@ class QuarantineStore:
         record = read_document(path)
         if (not isinstance(record, dict) or record.get("schema_version") != 1 or record.get("status") != STATUS
                 or record.get("researcher_approved") is not False or record.get("input_key") != ident
-                or record.get("request_version") != self.contract.VERSION
+                # A record saved under an earlier version of this contract stays readable; capture always writes the current one.
+                or record.get("request_version") not in getattr(self.contract, "READABLE_VERSIONS", (self.contract.VERSION,))
                 or record.get("source_catalog_sha256") != signature(record.get("source_catalog"))
                 or record.get("response_sha256") != signature(record.get("structured_response"))
                 or not excludes_credentials(json.dumps(record, ensure_ascii=False), self.api_key)):

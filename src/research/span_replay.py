@@ -9,7 +9,7 @@ import time
 from analysis.rejected_capture import RejectedResponseStore,NAME,credential_free,safe_metadata
 from analysis.schema import SPAN_CONTRACT
 from analysis.source_spans import digest
-from analysis.span_resolution import POLICY, POLICIES, replay
+from analysis.span_resolution import POLICIES, replay
 from processing.readonly import ReadOnlyStore
 from processing.records import ProcessingError,paper_id
 from reporting.span_replay import preview_html

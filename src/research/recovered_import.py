@@ -4,7 +4,7 @@ import json
 import sqlite3
 from analysis.external import read_document
 from analysis.recovered import import_capture
-from analysis.span_resolution import POLICY, POLICIES
+from analysis.span_resolution import POLICIES
 from processing.records import ProcessingError,ProcessingStore
 
 

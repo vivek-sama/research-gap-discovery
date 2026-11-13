@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from analysis.paper import validate_completion
 from processing.records import ProcessingError, digest, now, paper_from_dict, paper_id
-from research.fulltext import artifacts, same_publication, expected_identity, inspect_identity
+from research.fulltext import artifacts, same_publication, inspect_identity
 from research.fulltext_acquisition import immutable, save_identity
 from research.independent_pilot import Pilot, VERSION, MODEL, PROFILE
 from research.synthesis_quarantine import signature

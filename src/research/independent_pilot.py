@@ -12,8 +12,8 @@ from uuid import uuid4
 from analysis import citation_synthesis as v5
 from analysis.consolidation import (CONSOLIDATION_VERSION, CONSOLIDATION_OUTPUT_TOKENS,
     INSTRUCTION as CONSOLIDATION_INSTRUCTION, SELECTION_SCHEMA, make_catalog)
-from analysis.paper import PaperAnalyzer, analysis_keys, segments, analysis_segments, analysis_payload, validate_checkpoint, validate_completion
-from analysis.schema import LEGACY_CONTRACT, BOUNDED_CONTRACT, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, STRICT_CONTRACTS, CONTRACTS
+from analysis.paper import PaperAnalyzer, analysis_keys, analysis_segments, analysis_payload, validate_checkpoint, validate_completion
+from analysis.schema import LEGACY_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, STRICT_CONTRACTS, CONTRACTS
 from api.service import ResearchService
 from discovery.clients import OpenAlex, SemanticScholar
 from discovery.models import DiscoveryError, deduplicate

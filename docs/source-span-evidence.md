@@ -72,7 +72,7 @@ in force. The V5 cross-paper citation validator is unchanged. No frontend change
 or migration is needed. Optional rejected-response capture still records the
 original HTTP response bytes, including invalid span selections, in the existing
 bounded private location; it remains off unless explicitly enabled per execution.
-See [private diagnostic capture](rejected-paper-diagnostics.md).
+See [private diagnostic capture](history/rejected-paper-diagnostics.md).
 
 ## Authenticity is not substantive support
 

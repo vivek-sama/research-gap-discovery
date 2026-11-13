@@ -1,6 +1,6 @@
 # Local research dashboard
 
-The default interface is now the [minimal research assistant](minimal-research-ui.md).
+The default interface is now the [minimal research assistant](history/minimal-research-ui.md).
 This guide also documents the preserved advanced reviewer/reporting tools, reached
 through **Settings → Advanced research tools**. Default startup selects the
 four-paper benchmark; old dashboard navigation is no longer the main experience.
@@ -50,7 +50,7 @@ can be selected at startup; the browser cannot request arbitrary local paths:
 For the original four papers, use `.\start-dashboard.cmd --workspace benchmark`.
 This selects `data/discovery.sqlite3` and restricts the library to
 `data/benchmark-papers.json`, preserving older discovery-only records. See the
-[benchmark integration guide](benchmark-integration.md) for external ChatGPT
+[benchmark integration guide](history/benchmark-integration.md) for external ChatGPT
 draft import, quotation quarantine and researcher approval.
 
 Synthetic data requires a separate directory and explicit `--synthetic` mode.

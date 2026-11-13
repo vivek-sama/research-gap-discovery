@@ -323,7 +323,7 @@ prevent generated quote text, but would still require checks that selected spans
 support each interpretation. No fuzzy matching, silent substitution, automatic
 page repair, academic approval or literature novelty claim is proposed.
 
-The subsequent [opt-in diagnostic capture implementation](rejected-paper-diagnostics.md)
+The subsequent [opt-in diagnostic capture implementation](history/rejected-paper-diagnostics.md)
 adds execution-scoped original-body preservation outside OneDrive. It remains off
 by default. The previously rejected response remains unavailable and unchanged;
 the separately proposed source-span architecture has not been implemented.

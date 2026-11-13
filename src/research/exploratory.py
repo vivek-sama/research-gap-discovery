@@ -19,7 +19,7 @@ from analysis import exploratory_crosspaper as crosspaper_contract
 from analysis.exploratory import ValidationIssue, check_schema
 from research.synthesis_diagnostics import empty_diagnostics, metadata, failed
 
-from analysis.exploratory import (INSTRUCTION, LABEL, MODEL, SCHEMA, STATUS, VERSION, build_catalog, validate_synthesis)
+from analysis.exploratory import LABEL, MODEL, STATUS, build_catalog
 from analysis.external import read_document
 from discovery.budget import AttemptLedger
 from discovery.models import DiscoveryError
@@ -310,7 +310,8 @@ def synthesize(catalog, transport, *, execution_mode):
         result["paper_comparison_assembly"] = crosspaper_contract.PAPER_ORIGIN
     if transport.contract.VERSION == citation_contract.VERSION:
         result.update(source_aliases=citation_contract.aliases(catalog),citation_attachment=citation_contract.CITATION_ORIGIN,
-            paper_comparison_assembly=citation_contract.PAPER_ORIGIN,semantic_review=citation_contract.SEMANTIC_STATUS)
+            paper_comparison_assembly=citation_contract.PAPER_ORIGIN,semantic_review=citation_contract.SEMANTIC_STATUS,
+            validation_rules_version=citation_contract.VALIDATION_RULES_VERSION)
     return result
 
 

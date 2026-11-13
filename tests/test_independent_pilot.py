@@ -67,7 +67,9 @@ class IndependentPilotTests(unittest.TestCase):
         files=self.pilot.report();self.assertTrue(all(Path(p).is_file() for p in files.values()))
         run=json.loads(Path(files['json']).read_text());self.assertEqual(len(run['analyses']),5)
         self.assertEqual(len(run['synthesis']['candidates']),3);self.assertTrue(run['synthetic'])
-        self.assertEqual(run['method_versions']['synthesis'],'source-aware-synthesis-v5')
+        # A new pilot uses the current contract, and the report names the rules that judged it.
+        self.assertEqual(run['method_versions']['synthesis'],'source-aware-synthesis-v5.1')
+        self.assertEqual(run['method_versions']['synthesis_validation_rules'],'source-aware-synthesis-v5.1-rules')
         self.assertIn('Independent discovery and selection methodology',Path(files['html']).read_text(encoding='utf-8'))
         with ZipFile(files['excel']) as z:self.assertIn('Independent pilot',z.read('xl/workbook.xml').decode())
         before=len(self.fake.calls);reopened=Pilot(self.store,self.pilot.ident,reports_dir=self.root/'reports')

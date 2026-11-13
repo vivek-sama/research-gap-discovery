@@ -650,10 +650,13 @@ class SynthesisProvenanceRegressionTests(unittest.TestCase):
         finally:
             t.doCleanups()
 
+    @unittest.skipUnless((Path(__file__).resolve().parents[1] / "data" / "research-sessions/source-0e1176f31119a2d05382fe27e5b92ecf/q/d680587ae69d08b70841d3ac6041c1b29347518c8aab4dc6702b74848c87b790.json").is_file(),
+                         "Requires the local, gitignored Phase 4 quarantine record under data/research-sessions (absent on a clean clone).")
     def test_p_original_quarantined_synthesis_remains_rejected(self):
-        """Test P: Original rejected Gemini synthesis remains strictly rejected under corrected rules."""
+        """Test P: The original Phase 4 response, requested and rejected under source-aware-synthesis-v5 (original
+        rules, git commit 1742604), is also rejected when re-checked under source-aware-synthesis-v5.1-rules."""
         from analysis.exploratory import ValidationIssue
-        q_path = Path("data/research-sessions/source-0e1176f31119a2d05382fe27e5b92ecf/q/d680587ae69d08b70841d3ac6041c1b29347518c8aab4dc6702b74848c87b790.json")
+        q_path = Path(__file__).resolve().parents[1] / "data" / "research-sessions/source-0e1176f31119a2d05382fe27e5b92ecf/q/d680587ae69d08b70841d3ac6041c1b29347518c8aab4dc6702b74848c87b790.json"
         self.assertTrue(q_path.is_file())
         q_data = json.loads(q_path.read_text(encoding="utf-8"))
         cat = q_data["source_catalog"]

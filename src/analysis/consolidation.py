@@ -5,7 +5,7 @@ import json
 import re
 
 from .evidence import compact
-from .schema import ANALYSIS_SCHEMA, LEGACY_CONTRACT, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, source_contract, validate_response
+from .schema import ANALYSIS_SCHEMA, LEGACY_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT, source_contract, validate_response
 from processing.records import ProcessingError, stable_id
 
 

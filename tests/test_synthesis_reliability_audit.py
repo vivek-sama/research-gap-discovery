@@ -5,6 +5,7 @@ Covers all 14 Section 10 verification dimensions using deterministic mocked resp
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,38 @@ from processing.records import ProcessingStore
 from research.independent_pilot import Pilot
 from research.session_execution import prepare_sources
 from research.synthesis_quarantine import QuarantineStore
+
+# Tests 12, 13, 15 and 16 use the researcher's local, gitignored pilot data. Paths resolve from the
+# repository root, not the working directory, and the tests skip on a clean clone without that data.
+LOCAL_DATA = Path(__file__).resolve().parents[1] / "data"
+PILOT_ID = "pilot-d5a6472d7ce14dd28f66a8659dda08af"
+PHASE4_QUARANTINE = LOCAL_DATA / "research-sessions/source-0e1176f31119a2d05382fe27e5b92ecf/q/d680587ae69d08b70841d3ac6041c1b29347518c8aab4dc6702b74848c87b790.json"
+needs_local_pilot = unittest.skipUnless((LOCAL_DATA / "discovery.sqlite3").is_file(),
+    "Requires the local, gitignored five-paper pilot database data/discovery.sqlite3 (absent on a clean clone).")
+needs_phase4_quarantine = unittest.skipUnless(PHASE4_QUARANTINE.is_file(),
+    "Requires the local, gitignored Phase 4 quarantine record under data/research-sessions (absent on a clean clone).")
+
+
+def local_pilot(test):
+    """The five-paper pilot opened on a private temporary copy of the local data.
+
+    ProcessingStore and the pilot's ResearchService always open their database writable, so the
+    original is never given a connection: only discovery.sqlite3 (with any -wal/-shm sidecars),
+    discovery.json and the five selected papers' PDFs are copied, read-only, into a temporary directory.
+    """
+    temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    test.addCleanup(temp.cleanup)
+    copy = Path(temp.name)
+    for name in ("discovery.sqlite3", "discovery.sqlite3-wal", "discovery.sqlite3-shm", "discovery.json"):
+        if (LOCAL_DATA / name).is_file():
+            shutil.copy2(LOCAL_DATA / name, copy / name)
+    store = ProcessingStore(copy / "discovery.sqlite3", copy)
+    pilot = Pilot(store, PILOT_ID, analysis_contract="individual-paper-v6")
+    for pid in pilot.record()["selected"]:
+        relative = store.get("acquisition", pid)["pdf_path"]
+        (copy / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(LOCAL_DATA / relative, copy / relative)
+    return pilot
 
 
 class SynthesisReliabilityAuditTests(unittest.TestCase):
@@ -175,10 +208,10 @@ class SynthesisReliabilityAuditTests(unittest.TestCase):
             v5.validate_synthesis(val, self.catalog)
         self.assertEqual(exc.exception.category, "unverified_novelty")
 
+    @needs_local_pilot
     def test_12_five_paper_synthesis_request_size_ceiling(self):
         """12. Five-paper synthesis request size is strictly below 180,000 bytes with headroom."""
-        store = ProcessingStore("data/discovery.sqlite3", "data")
-        pilot = Pilot(store, "pilot-d5a6472d7ce14dd28f66a8659dda08af", analysis_contract="individual-paper-v6")
+        pilot = local_pilot(self)
         service = pilot._service()
         session = {**pilot._session_fields(), "synthesis_contract": v5.VERSION}
         plan = prepare_sources(service, session)
@@ -186,9 +219,11 @@ class SynthesisReliabilityAuditTests(unittest.TestCase):
         self.assertLess(request_bytes, 180_000, f"Request size {request_bytes} exceeds 180,000 ceiling")
         self.assertGreater(180_000 - request_bytes, 10_000, f"Headroom {180000 - request_bytes} is under 10KB")
 
+    @needs_phase4_quarantine
     def test_13_quarantine_behavior_and_regression_fixture(self):
-        """13. Original quarantined response is loaded, still fails, and exhibits all 8 issues."""
-        q_path = Path("data/research-sessions/source-0e1176f31119a2d05382fe27e5b92ecf/q/d680587ae69d08b70841d3ac6041c1b29347518c8aab4dc6702b74848c87b790.json")
+        """13. The original Phase 4 v5 quarantined response is loaded and, re-checked under
+        source-aware-synthesis-v5.1-rules, still fails and exhibits all 8 issues."""
+        q_path = PHASE4_QUARANTINE
         self.assertTrue(q_path.is_file(), "Quarantine fixture must exist")
         q_data = json.loads(q_path.read_text(encoding="utf-8"))
         cat = q_data["source_catalog"]
@@ -227,11 +262,11 @@ class SynthesisReliabilityAuditTests(unittest.TestCase):
         self.assertEqual(detail["status"], "saved_provisional")
         self.assertEqual(detail["execution"]["state"], "ready")
 
+    @needs_local_pilot
     def test_15_safe_author_name_normalization_and_preservation(self):
         """15. Safe author normalization preserves legitimate names and fixes only verified Vismara artifact."""
         # 1. Test verified Vismara paper normalization
-        store = ProcessingStore("data/discovery.sqlite3", "data")
-        pilot = Pilot(store, "pilot-d5a6472d7ce14dd28f66a8659dda08af", analysis_contract="individual-paper-v6")
+        pilot = local_pilot(self)
         service = pilot._service()
         session = {**pilot._session_fields(), "synthesis_contract": v5.VERSION}
         plan = prepare_sources(service, session)
@@ -296,10 +331,10 @@ class SynthesisReliabilityAuditTests(unittest.TestCase):
         ])
         self.assertNotIn("author_normalization", adapted_paper)
 
+    @needs_local_pilot
     def test_16_complete_recovery_provenance_all_five_papers(self):
         """16. Complete recovery provenance is preserved and disclosed for all five pilot papers."""
-        store = ProcessingStore("data/discovery.sqlite3", "data")
-        pilot = Pilot(store, "pilot-d5a6472d7ce14dd28f66a8659dda08af", analysis_contract="individual-paper-v6")
+        pilot = local_pilot(self)
         service = pilot._service()
         session = {**pilot._session_fields(), "synthesis_contract": v5.VERSION}
         plan = prepare_sources(service, session)

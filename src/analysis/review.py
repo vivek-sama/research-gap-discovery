@@ -11,8 +11,8 @@ from uuid import uuid4
 from .consolidation import ROLES, make_catalog, restore_claim
 from .evidence import FIELD_CLAIM, compact, validate_claim, validate_gap
 from .model_provenance import response_model
-from .paper import MAX_SEGMENTS, segments, analysis_segments, analysis_keys, validate_checkpoint, checkpoint_version_parts
-from .schema import validate_response, source_contract, QUOTATION_CONTRACT, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT
+from .paper import MAX_SEGMENTS, analysis_segments, analysis_keys, validate_checkpoint, checkpoint_version_parts
+from .schema import validate_response, source_contract, LONG_QUOTE_CONTRACTS, SPAN_CONTRACT
 from .status import REVIEWED_STATUS, EXTERNAL_REVIEWED_STATUS
 from processing.records import ProcessingError, digest, now, stable_id, paper_from_dict
 
