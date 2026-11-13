@@ -14,6 +14,33 @@ file was moved.
 
 No performance, accuracy or maintainability measurement was made, and none is claimed.
 
+## Integration compatibility follow-up
+
+The cleanup results below describe the original cleanup tip `75e2150`. A focused
+integration follow-up restores loading of historical v5 partial-review snapshots:
+their stored diagnostics predate the `validation_rules_version` metadata field.
+`research/partial_review.py` compares the historical format only for original v5
+records lacking that field. Every other diagnostic, citation, synthesis, provenance
+and provisional-status check remains exact; v5.1 records still require their current
+diagnostics. Stored records are never changed, and no migration is required.
+
+`tests/test_partial_review_compatibility.py` adds nine regression tests. The historical
+loading case fails on the preceding code and passes with the correction; the exact
+record from the independent integration audit also loads unchanged. Negative controls
+still reject missing or changed substantive diagnostics, incorrect quotations and
+relationships, altered provenance, unknown contracts and incomplete v5.1 diagnostics.
+
+Final validation after this correction: **1,123/1,123 Python tests passed**, with zero
+failures, errors or skips and no outbound requests. The focused checks passed 94 tests.
+Frontend tests passed **46/46**; typecheck and production build exited 0. The original
+cleanup fingerprint remains byte-identical (`df314a0128ef13a7aa50efc849803eaddb28eed7e037202988a8da72545e0e02`),
+including all 743 data files. A separate before/after manifest also confirms unchanged
+file hashes, sizes and modification times, including the original SQLite database.
+No model-facing schema, instruction, request body, cache key or authorization
+signature changed. The full Python log SHA-256 is
+`3d4640bee413c239fc7b29dab128d8b4091d77aa70fef4b99a4c6f8eeb5f2d72`;
+the log and regression evidence are retained outside Git.
+
 ## Initial problems
 
 - **Documentation described the past.** `docs/` held 33 files, mostly phase-by-phase

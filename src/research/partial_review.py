@@ -13,6 +13,12 @@ LABEL = "Partial research review only: original synthesis failed local checks. A
 
 def validate_partial(result):
     synthesis, diagnosis = v5.partial_synthesis(result["original_response"], result["source_catalog"])
+    # Original v5 snapshots predate this diagnostics-only field. Compare their
+    # stored format without changing the record or relaxing any other check.
+    if (result.get("version") == v5.ORIGINAL_VERSION
+            and isinstance(result.get("portion_diagnostics"), dict)
+            and "validation_rules_version" not in result["portion_diagnostics"]):
+        diagnosis = {k: v for k, v in diagnosis.items() if k != "validation_rules_version"}
     ident = "partial-v5-" + signature([result["original_request_key"],result["original_response"],result["source_catalog"]])
     if (result.get("version") not in v5.READABLE_VERSIONS or result.get("status") != "partial_review_only"
             or result.get("execution_mode") != "partial_review" or result.get("input_key") != ident
