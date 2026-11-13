@@ -29,4 +29,24 @@
 
 ## Current status
 
-Repository scaffolding only. No model/API choice, data schema, package dependencies, or Python code is finalized yet.
+Phase 1 discovery is implemented, with the prior live run preserved in
+`phase-1-evaluation.md`. Milestone 2 adds core/background relevance classification,
+PDF acquisition/manual import, page-preserving extraction, and structured
+individual-paper Gemini analysis with quote validation. Offline tests use
+synthetic PDFs and mocked APIs. The four benchmark PDFs and human annotations
+are still needed; no live paper analysis has been approved for this milestone.
+The research-intelligence milestone now implements cross-paper synthesis,
+counterevidence searches, coverage-qualified verification, four separate scores,
+append-only human review, one HTML report and an optional workbook. See
+`research-intelligence.md` for the complete workflow. The original four-paper
+benchmark and independent human annotations remain prerequisites for measured
+research accuracy; the separate public-paper technical demonstration does not
+replace that benchmark.
+
+The offline segment-review fallback now makes saved real-paper interpretations
+available for explicit researcher adjudication without another API request.
+Review approvals are versioned separately from automated consolidation, and
+approved results retain their provenance in downstream synthesis. The
+[review guide](offline-segment-review.md) documents browser/CLI steps. Real-paper
+approval, the original benchmark annotations and independent novelty assessment
+remain researcher tasks; implementation does not supply those judgments.

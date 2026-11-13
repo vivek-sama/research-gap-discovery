@@ -37,3 +37,12 @@ For each shortlisted gap, save verification search terms, papers found, papers t
 ## Results log
 
 During implementation record benchmark version, run date, model version, prompt version, paper counts, failure rates, correction time, API spend, and evaluation outcomes. Only use measured numbers in CV statements.
+
+Offline segment review is a separate evaluation path when provider consolidation
+is unavailable. Record original and edited interpretations, duplicate decisions,
+quote-location checks, explicit/inferred attribution corrections and researcher
+approval separately from automatic completion. A reviewed segment result does
+not count as a completed AI consolidation or an independently verified research
+gap. Current measured outcomes and the remaining benchmark requirements are in
+[the validation handoff](research-intelligence-evaluation.md); browser/CLI steps
+are in [the offline review guide](offline-segment-review.md).

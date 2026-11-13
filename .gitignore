@@ -197,11 +197,11 @@ cython_debug/
 .abstra/
 
 # Visual Studio Code
-#   Visual Studio Code specific template is maintained in a separate VisualStudioCode.gitignore that
-#   can be found at https://github.com/github/gitignore/blob/main/Global/VisualStudioCode.gitignore
-#   and can be added to the global gitignore or merged into this file. However, if you prefer, you
-#   could uncomment the following to ignore the entire vscode folder
-# .vscode/
+.vscode/
+
+# Scratch and temporary investigation directories
+scratch/
+
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
@@ -235,6 +235,16 @@ data/*
 # Generated reports stay local
 reports/*
 !reports/.gitkeep
+
+# Local dashboard tooling and generated frontend artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+frontend/.vite/
+# The generic Python lib/ rule above must not hide frontend source helpers.
+!frontend/src/lib/
+!frontend/src/lib/**
 
 # Local databases and exports
 *.db

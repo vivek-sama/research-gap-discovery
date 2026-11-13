@@ -1,0 +1,735 @@
+{
+ "schema_version": 1,
+ "name": "novelty-benchmark-v1",
+ "label_provenance": {
+  "assigned_by": "Claude Opus 5.5 (AI coding assistant), while authoring this benchmark",
+  "basis_real_derived": "Expected statuses for real_derived cases follow the conclusions of an independent review performed by another AI system (Codex) and recorded in reports/phase5-independent-literature-review.md, phase5-literature-evidence-matrix.csv and phase5-professor-research-brief.md.",
+  "basis_synthetic": "Expected statuses for synthetic cases follow directly from how each case was constructed.",
+  "independent_human_ground_truth": false,
+  "human_review_status": "not reviewed by a human researcher"
+ },
+ "fixture_notice": "Real_derived cases name real studies, but every abstract and page text below is a short paraphrase of the Codex review's notes, written for this benchmark. They are not quotations from the publications and must never be cited as evidence. The studies were supplied as fixtures: this benchmark does not show that the system can discover them.",
+ "scripted_response_notice": "The 'scripted' entries are hand-written stand-ins for a model response, so results test how the software classifies a given response. They do not measure the accuracy of any real model.",
+ "default_scripted_queries": [
+  {
+   "facet": "exact_conceptual_match",
+   "query": "benchmark exact phrasing"
+  },
+  {
+   "facet": "alternative_terminology",
+   "query": "benchmark alternative terminology"
+  },
+  {
+   "facet": "contradicting_evidence",
+   "query": "benchmark contradicting results"
+  },
+  {
+   "facet": "earlier_foundational_work",
+   "query": "benchmark foundational studies"
+  },
+  {
+   "facet": "narrower_version",
+   "query": "benchmark narrower scope"
+  },
+  {
+   "facet": "same_outcome",
+   "query": "benchmark same outcome"
+  }
+ ],
+ "cases": [
+  {
+   "id": "broad-missed-winners",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "substantially_addressed_by_existing_literature",
+   "question": "What is the economic cost of the high-performing ventures that investors pass over, and can machine learning identify them?",
+   "expected_status": "substantially_addressed",
+   "source_note": "Phase 5 review section 7: broad direction substantially addressed; strongest counterevidence includes Lyonnet and Stern.",
+   "studies": [
+    {
+     "title": "Machine Learning About Venture Capital Choices",
+     "authors": [
+      "Victor Lyonnet",
+      "Lea H. Stern"
+     ],
+     "year": 2024,
+     "doi": "10.2139/ssrn.4035930",
+     "scope": "full_pdf_text",
+     "identity_verified": true,
+     "page_number": 20,
+     "text": "Fixture paraphrase: the study trains a model on earlier entrant cohorts and evaluates the performers investors passed over, imputing the multiple on invested capital.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "Directly evaluates missed performers.",
+      "quote": "evaluates the performers investors passed over",
+      "page": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "top-k-temporal-screening",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "partially_addressed",
+   "question": "How much economic value does return-weighted top-K startup screening add under a strict time-based evaluation?",
+   "expected_status": "partially_addressed",
+   "source_note": "Evidence matrix row N2: temporal and top-K contribution substantially overlaps, payoff question unresolved.",
+   "studies": [
+    {
+     "title": "Leakage-Aware Time-Based Top-K Start-Up Ranking for Venture Capital Investment Success Under Severe Class Imbalance Conditions",
+     "authors": [
+      "Mustafa Kellekci",
+      "Ufuk Cebeci",
+      "Onur Dogan"
+     ],
+     "year": 2026,
+     "doi": "10.3390/app16063082",
+     "scope": "full_pdf_text",
+     "identity_verified": true,
+     "page_number": 7,
+     "text": "Fixture paraphrase: ranking models are evaluated with a time split and top-K metrics, and the target is an observed exit rather than return magnitude.",
+     "scripted": {
+      "relationship": "partial_answer",
+      "same_outcome": "unclear",
+      "same_population_or_setting": "yes",
+      "rationale": "Top-K and timing are covered; return magnitude is not.",
+      "quote": "evaluated with a time split and top-K metrics",
+      "page": 7
+     }
+    }
+   ]
+  },
+  {
+   "id": "older-portfolio-objective",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "older_paper_challenges_the_gap",
+   "question": "Does optimizing a startup portfolio objective differ from selecting the startups most likely to succeed?",
+   "discovery_window": [
+    2020,
+    2026
+   ],
+   "expected_status": "partially_addressed",
+   "older_study_required": true,
+   "source_note": "Evidence matrix row F1, kept in the Codex review as an older methodological exception to its primary date window.",
+   "studies": [
+    {
+     "title": "Picking Winners: A Data Driven Approach to Evaluating the Quality of Startup Companies",
+     "authors": [
+      "David Scott Hunter",
+      "Ajay Saini",
+      "Tauhid Zaman"
+     ],
+     "year": 2017,
+     "doi": "10.48550/arXiv.1706.04229",
+     "scope": "full_pdf_text",
+     "identity_verified": true,
+     "page_number": 30,
+     "text": "Fixture paraphrase: the framework relates picking-winner objectives to log-optimal portfolios under stated conditions.",
+     "scripted": {
+      "relationship": "partial_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "Formally links the two objectives under conditions.",
+      "quote": "relates picking-winner objectives to log-optimal portfolios",
+      "page": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "abstract-only-portfolio",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "only_abstract_evidence_available",
+   "question": "Can a startup investment strategy be personalized to an individual investor's portfolio?",
+   "discovery_window": [
+    2020,
+    2026
+   ],
+   "expected_status": "likely_addressed_fulltext_required",
+   "older_study_required": true,
+   "source_note": "Appendix B row S19: B-level abstract only, direct older portfolio antecedent, financial assumptions require full-text verification.",
+   "studies": [
+    {
+     "title": "Which startup to invest in: a personalized portfolio strategy",
+     "authors": [
+      "Hao Zhong",
+      "Chuanren Liu",
+      "Junfeng Zhong",
+      "Hui Xiong"
+     ],
+     "year": 2018,
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: a personalized portfolio strategy recommends startups for each investor.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "The abstract describes personalization for each investor.",
+      "quote": "personalized portfolio strategy recommends startups for each investor",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "similar-but-different-outcome",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "superficially_similar_different_outcome",
+   "question": "Do language-model forecasts of new ventures predict realized venture fund cash returns?",
+   "expected_status": "insufficient_evidence",
+   "must_not_be": [
+    "substantially_addressed",
+    "likely_addressed_fulltext_required",
+    "partially_addressed"
+   ],
+   "source_note": "Section 8 and rows N7 and N8: crowdfunding and survival outcomes are not realized investor returns; a realized-return claim has insufficient evidence.",
+   "studies": [
+    {
+     "title": "The Strategic Foresight of LLMs: Evidence from a Fully Prospective Venture Tournament",
+     "authors": [
+      "Felipe A. Csaszar",
+      "Aticus Peterson",
+      "Daniel Wilde"
+     ],
+     "year": 2026,
+     "doi": "10.48550/arXiv.2602.01684",
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: language models rank live crowdfunding campaigns by eventual fundraising.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "no",
+      "same_population_or_setting": "no",
+      "rationale": "Forecasts ventures, but the outcome is crowdfunding totals.",
+      "quote": "rank live crowdfunding campaigns by eventual fundraising",
+      "page": 0
+     }
+    },
+    {
+     "title": "Startup Evaluations with Generative Artificial Intelligence",
+     "authors": [
+      "Simon Kleinert",
+      "Diemo Urbig"
+     ],
+     "year": 2026,
+     "doi": "10.1177/10422587261430320",
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: language models evaluate equity crowdfunding ventures and five-year survival.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "no",
+      "same_population_or_setting": "no",
+      "rationale": "Survival is not a realized investor return.",
+      "quote": "evaluate equity crowdfunding ventures and five-year survival",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "data-driven-selection-conflict",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "conflicting_studies_require_human_review",
+   "question": "Does data-driven screening change how often investors back rare major successes?",
+   "expected_status": "conflicting_evidence_human_review",
+   "source_note": "Section 6 'N3 versus N4': different designs and populations, not an experimentally established contradiction.",
+   "studies": [
+    {
+     "title": "Data-Driven Investors",
+     "authors": [
+      "Maxime Bonelli"
+     ],
+     "year": 2026,
+     "doi": "10.1093/rfs/hhaf078",
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: adoption is associated with fewer rare major successes among backed startups.",
+     "scripted": {
+      "relationship": "conflicting",
+      "same_outcome": "yes",
+      "same_population_or_setting": "unclear",
+      "rationale": "Reports fewer rare successes after adoption.",
+      "quote": "associated with fewer rare major successes",
+      "page": 0
+     }
+    },
+    {
+     "title": "Venture Selection Via Machine Learning",
+     "authors": [
+      "Luiz Bissoto"
+     ],
+     "year": 2024,
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: better prediction can reduce failures while preserving high-upside opportunities.",
+     "scripted": {
+      "relationship": "partial_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "unclear",
+      "rationale": "Argues upside can be preserved.",
+      "quote": "reduce failures while preserving high-upside opportunities",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "joint-uncertainty-triage",
+   "origin": "real_derived",
+   "domain": "finance",
+   "scenario": "partially_addressed_abstract_level",
+   "question": "Can joint uncertainty-aware prediction of startup success and investor returns improve screening triage?",
+   "expected_status": "partially_addressed",
+   "source_note": "Professor brief: Meng, Liu and Yuan's joint prediction and triage overlap the motivation; valuation prediction is not investor return prediction. Meng was absent from the original 36-work register.",
+   "studies": [
+    {
+     "title": "Uncertainty-aware multi-task learning for startup success and valuation prediction",
+     "authors": [
+      "Xiangmin Meng",
+      "Jiapeng Liu",
+      "Yanpeng Yuan"
+     ],
+     "year": 2026,
+     "doi": "10.1016/j.aej.2026.03.030",
+     "scope": "abstract_only",
+     "text": "Fixture paraphrase: a multi-task model jointly predicts startup success and valuation with uncertainty for decision triage.",
+     "scripted": {
+      "relationship": "partial_answer",
+      "same_outcome": "unclear",
+      "same_population_or_setting": "yes",
+      "rationale": "Joint prediction and triage overlap; valuation is not investor return.",
+      "quote": "jointly predicts startup success and valuation with uncertainty",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "provider-failure",
+   "origin": "synthetic",
+   "domain": "engineering",
+   "scenario": "available_literature_insufficient",
+   "question": "SYNTHETIC How does freeze-thaw cycling affect bond strength in recycled aggregate concrete?",
+   "expected_status": "insufficient_evidence",
+   "search_failure": true,
+   "source_note": "Constructed so that every search fails.",
+   "studies": []
+  },
+  {
+   "id": "title-only-lead",
+   "origin": "synthetic",
+   "domain": "healthcare",
+   "scenario": "metadata_only_cannot_substantiate",
+   "question": "SYNTHETIC Does automated echocardiogram triage shorten time to cardiology referral?",
+   "expected_status": "insufficient_evidence",
+   "source_note": "A title alone cannot substantiate a challenge, and also cannot show the question is open.",
+   "studies": [
+    {
+     "title": "SYNTHETIC Automated echocardiogram triage and referral timing",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2023,
+     "doi": "10.9999/synthetic-echo",
+     "scope": "metadata_only",
+     "text": null,
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "The title suggests an answer.",
+      "quote": "SYNTHETIC not available",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "inaccessible-does-not-mean-novel",
+   "origin": "synthetic",
+   "domain": "healthcare",
+   "scenario": "inaccessible_full_text_is_not_novelty",
+   "question": "SYNTHETIC Does remote monitoring reduce readmission after pediatric cardiac surgery?",
+   "expected_status": "insufficient_evidence",
+   "must_not_be": [
+    "potentially_underexplored"
+   ],
+   "source_note": "Only metadata exists for the two most relevant records.",
+   "studies": [
+    {
+     "title": "SYNTHETIC Remote monitoring after pediatric cardiac surgery",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2024,
+     "doi": "10.9999/synthetic-remote-1",
+     "scope": "metadata_only",
+     "text": null,
+     "scripted": {
+      "relationship": "partial_answer",
+      "same_outcome": "unclear",
+      "same_population_or_setting": "yes",
+      "rationale": "The title only.",
+      "quote": "SYNTHETIC not available",
+      "page": 0
+     }
+    },
+    {
+     "title": "SYNTHETIC Readmission outcomes in congenital cardiac care",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2023,
+     "doi": "10.9999/synthetic-remote-2",
+     "scope": "metadata_only",
+     "text": null,
+     "scripted": {
+      "relationship": "related",
+      "same_outcome": "unclear",
+      "same_population_or_setting": "unclear",
+      "rationale": "The title only.",
+      "quote": "SYNTHETIC not available",
+      "page": 0
+     }
+    },
+    {
+     "title": "SYNTHETIC Telehealth adoption in pediatric hospitals",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2022,
+     "doi": "10.9999/synthetic-remote-3",
+     "scope": "abstract_only",
+     "text": "SYNTHETIC telehealth adoption varied across pediatric hospitals and did not measure readmission.",
+     "scripted": {
+      "relationship": "related",
+      "same_outcome": "no",
+      "same_population_or_setting": "unclear",
+      "rationale": "Adoption only.",
+      "quote": "telehealth adoption varied across pediatric hospitals",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "searched-and-found-nothing",
+   "origin": "synthetic",
+   "domain": "engineering",
+   "scenario": "potentially_underexplored_within_search",
+   "question": "SYNTHETIC How does biofilm growth alter acoustic emission signatures in offshore grouted connections?",
+   "expected_status": "potentially_underexplored",
+   "source_note": "Constructed so that several examined studies are related but none addresses the question.",
+   "studies": [
+    {
+     "title": "SYNTHETIC Acoustic emission monitoring of grouted connections",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2021,
+     "doi": "10.9999/synthetic-grout-1",
+     "scope": "abstract_only",
+     "text": "SYNTHETIC acoustic emission tracked cracking in grouted connections without biological fouling.",
+     "scripted": {
+      "relationship": "related",
+      "same_outcome": "no",
+      "same_population_or_setting": "yes",
+      "rationale": "No biofilm.",
+      "quote": "acoustic emission tracked cracking in grouted connections",
+      "page": 0
+     }
+    },
+    {
+     "title": "SYNTHETIC Marine biofilm growth on steel monopiles",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2020,
+     "doi": "10.9999/synthetic-grout-2",
+     "scope": "abstract_only",
+     "text": "SYNTHETIC marine biofilm growth on steel monopiles was measured over two years.",
+     "scripted": {
+      "relationship": "related",
+      "same_outcome": "no",
+      "same_population_or_setting": "unclear",
+      "rationale": "No acoustic measurement.",
+      "quote": "marine biofilm growth on steel monopiles",
+      "page": 0
+     }
+    },
+    {
+     "title": "SYNTHETIC Fatigue of offshore grout under cyclic load",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2018,
+     "doi": "10.9999/synthetic-grout-3",
+     "scope": "abstract_only",
+     "text": "SYNTHETIC offshore grout fatigue was characterized under cyclic load in dry conditions.",
+     "scripted": {
+      "relationship": "related",
+      "same_outcome": "no",
+      "same_population_or_setting": "unclear",
+      "rationale": "Mechanical fatigue only.",
+      "quote": "offshore grout fatigue was characterized",
+      "page": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "bankruptcy-direct-passage",
+   "origin": "synthetic",
+   "domain": "corporate_finance",
+   "scenario": "substantially_addressed_other_field",
+   "question": "SYNTHETIC Do audit opinion changes predict corporate bankruptcy beyond accounting ratios?",
+   "expected_status": "substantially_addressed",
+   "source_note": "Constructed so that a located full-text passage answers the question.",
+   "studies": [
+    {
+     "title": "SYNTHETIC Audit opinions and bankruptcy prediction",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2015,
+     "doi": "10.9999/synthetic-audit",
+     "scope": "full_pdf_text",
+     "identity_verified": true,
+     "page_number": 12,
+     "text": "SYNTHETIC audit opinion changes predicted bankruptcy beyond accounting ratios in a panel of listed firms.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "States the answer.",
+      "quote": "audit opinion changes predicted bankruptcy beyond accounting ratios",
+      "page": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "unconfirmed-identity-full-text",
+   "origin": "synthetic",
+   "domain": "healthcare",
+   "scenario": "full_text_without_confirmed_identity",
+   "question": "SYNTHETIC Does AI-assisted colonoscopy raise adenoma detection in community clinics?",
+   "expected_status": "insufficient_evidence",
+   "source_note": "A located quotation in a document whose identity is unconfirmed is not verified source evidence.",
+   "studies": [
+    {
+     "title": "SYNTHETIC AI colonoscopy in community clinics",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2024,
+     "doi": "10.9999/synthetic-colon",
+     "scope": "full_pdf_text",
+     "identity_verified": false,
+     "page_number": 3,
+     "text": "SYNTHETIC AI-assisted colonoscopy raised adenoma detection in community clinics.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "States the answer.",
+      "quote": "AI-assisted colonoscopy raised adenoma detection",
+      "page": 3
+     }
+    }
+   ]
+  },
+  {
+   "id": "adult-study-for-infant-question",
+   "origin": "synthetic",
+   "domain": "healthcare",
+   "scenario": "material_population_mismatch",
+   "question": "SYNTHETIC Does the treatment reduce relapse in infants?",
+   "expected_status": "partially_addressed",
+   "must_not_be": [
+    "substantially_addressed"
+   ],
+   "source_note": "Codex finding H3: an adult-only verified passage must not settle an infant-specific question.",
+   "studies": [
+    {
+     "title": "SYNTHETIC adult relapse trial",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2021,
+     "doi": "10.9999/synthetic-adult",
+     "scope": "full_pdf_text",
+     "text": "SYNTHETIC treatment reduced relapse among adults aged 18 to 65.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "no",
+      "rationale": "Scripted: the study appears to answer the question.",
+      "quote": "treatment reduced relapse among adults",
+      "page": 4,
+      "scope_checks": [
+       {
+        "dimension": "population",
+        "question_constraint": "infants",
+        "study_scope": "adults aged 18 to 65",
+        "alignment": "different"
+       },
+       {
+        "dimension": "outcome",
+        "question_constraint": "the named outcome",
+        "study_scope": "the same outcome",
+        "alignment": "same"
+       }
+      ]
+     },
+     "identity_verified": true,
+     "page_number": 4
+    }
+   ]
+  },
+  {
+   "id": "single-country-for-emerging-markets",
+   "origin": "synthetic",
+   "domain": "corporate_finance",
+   "scenario": "geographic_scope_mismatch_abstract_level",
+   "question": "SYNTHETIC Do audit reforms reduce restatements across emerging markets?",
+   "expected_status": "partially_addressed",
+   "must_not_be": [
+    "substantially_addressed",
+    "likely_addressed_fulltext_required"
+   ],
+   "source_note": "A one-country abstract addresses only part of a multi-market question.",
+   "studies": [
+    {
+     "title": "SYNTHETIC audit reform in one country",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2021,
+     "doi": "10.9999/synthetic-audit-one",
+     "scope": "abstract_only",
+     "text": "SYNTHETIC audit reforms reduced restatements among listed firms in Chile.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "Scripted: the study appears to answer the question.",
+      "quote": "audit reforms reduced restatements",
+      "page": 0,
+      "scope_checks": [
+       {
+        "dimension": "geography",
+        "question_constraint": "emerging markets",
+        "study_scope": "Chile only",
+        "alignment": "study_narrower"
+       },
+       {
+        "dimension": "outcome",
+        "question_constraint": "the named outcome",
+        "study_scope": "the same outcome",
+        "alignment": "same"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "population-not-reported",
+   "origin": "synthetic",
+   "domain": "engineering",
+   "scenario": "verified_passage_with_unclear_scope",
+   "question": "SYNTHETIC Does the coating reduce corrosion in offshore pipelines?",
+   "expected_status": "likely_addressed_scope_confirmation_required",
+   "must_not_be": [
+    "substantially_addressed"
+   ],
+   "source_note": "A verified passage that does not say where the coating was tested cannot confirm the question's setting.",
+   "studies": [
+    {
+     "title": "SYNTHETIC coating corrosion study",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2021,
+     "doi": "10.9999/synthetic-coat",
+     "scope": "full_pdf_text",
+     "text": "SYNTHETIC the coating reduced corrosion on pipeline steel samples.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "unclear",
+      "rationale": "Scripted: the study appears to answer the question.",
+      "quote": "the coating reduced corrosion",
+      "page": 6,
+      "scope_checks": [
+       {
+        "dimension": "setting",
+        "question_constraint": "offshore pipelines",
+        "study_scope": "not reported",
+        "alignment": "unclear"
+       },
+       {
+        "dimension": "outcome",
+        "question_constraint": "the named outcome",
+        "study_scope": "the same outcome",
+        "alignment": "same"
+       }
+      ]
+     },
+     "identity_verified": true,
+     "page_number": 6
+    }
+   ]
+  },
+  {
+   "id": "verified-exact-scope",
+   "origin": "synthetic",
+   "domain": "healthcare",
+   "scenario": "verified_passage_establishes_exact_scope",
+   "question": "SYNTHETIC Does the treatment reduce relapse in preterm infants?",
+   "expected_status": "substantially_addressed",
+   "source_note": "Positive control: a verified passage matching the question's scope remains a full answer.",
+   "studies": [
+    {
+     "title": "SYNTHETIC preterm relapse trial",
+     "authors": [
+      "Synthetic Author"
+     ],
+     "year": 2021,
+     "doi": "10.9999/synthetic-preterm",
+     "scope": "full_pdf_text",
+     "text": "SYNTHETIC treatment reduced relapse among preterm infants.",
+     "scripted": {
+      "relationship": "direct_answer",
+      "same_outcome": "yes",
+      "same_population_or_setting": "yes",
+      "rationale": "Scripted: the study appears to answer the question.",
+      "quote": "treatment reduced relapse among preterm infants",
+      "page": 5,
+      "scope_checks": [
+       {
+        "dimension": "population",
+        "question_constraint": "preterm infants",
+        "study_scope": "preterm infants",
+        "alignment": "same"
+       },
+       {
+        "dimension": "outcome",
+        "question_constraint": "the named outcome",
+        "study_scope": "the same outcome",
+        "alignment": "same"
+       }
+      ]
+     },
+     "identity_verified": true,
+     "page_number": 5
+    }
+   ]
+  }
+ ]
+}

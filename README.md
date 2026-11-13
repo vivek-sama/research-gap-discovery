@@ -1,50 +1,192 @@
-# Research Gap Discovery Pipeline
+# Research Gap Discovery
 
-**Status:** Planning and repository setup — no pipeline implementation yet.
+A local Python application that looks for candidate research gaps in a small set of
+academic papers and keeps every statement tied to located source text.
 
-A Python research tool being planned to support an academic paper on **artificial intelligence in venture capital investment decision-making**. The goal is to discover relevant literature, read available full-text papers, identify unanswered questions, check whether other studies have addressed those questions, and produce an evidence-backed report of promising research gaps.
+It searches academic metadata, acquires and extracts PDFs, analyzes each paper with a
+Gemini model, compares papers, and then tries to disprove its own candidate questions.
+The researcher approves each provider request individually and reviews every result.
+Model output is always provisional: the software checks where a quotation is, which
+document it came from and whether stated scope matches; it does not establish that an
+interpretation is right or that a question is new.
 
-## Initial research scope
+- [Architecture](docs/architecture.md): the pipeline, where state lives, approvals, and
+  a map of every module
+- [Development](docs/development.md): setup, tests, the behavior fingerprint, adding a
+  component
+- [Caches, quarantine and compatibility](docs/compatibility.md): contract versions and
+  what each is still used for
+- [Tests](tests/README.md)
 
-- **Topic:** AI in venture capital, including startup evaluation, startup outcome prediction, investor behavior, information asymmetry, and investment decision-making.
-- **Publication years:** 2020 onward.
-- **Literature:** Peer review is **not** required; SSRN working papers and preprints are eligible.
-- **Test set:** Four previously reviewed papers, plus an independent search from the topic alone.
-- **Pilot size:** 4–5 papers; then expand to approximately 20–50 if reliability and access permit.
-- **Primary output:** One consolidated HTML report of approximately five well-supported research opportunities, with an optional single-workbook Excel export.
-- **Budget:** Prefer free services; paid API usage must be opt-in and capped at **$10 total**.
-- **First demonstration target:** November 16, 2026.
+Reference guides: [pilot commands](docs/independent-pilot-backend.md),
+[dashboard](docs/research-dashboard.md), [synthesis checks](docs/citation-reliability.md),
+[paper-analysis validation](docs/paper-analysis-validation.md),
+[source spans](docs/source-span-evidence.md),
+[saved-draft workflow](docs/end-to-end-research.md),
+[project requirements](docs/project-requirements.md). Past phase reports are in
+[docs/history](docs/history/README.md).
 
-## Planned process
+## Research workflow
 
-1. Generate search queries from a broad research topic; permit optional user keywords.
-2. Discover academic papers through OpenAlex / Semantic Scholar metadata, prioritizing SSRN-related research and other suitable sources.
-3. Follow relevant citations and references for one bounded discovery round; deduplicate and filter results.
-4. Retrieve accessible full texts, or accept manual PDF uploads for inaccessible papers. Mark abstract-only coverage explicitly.
-5. Extract each paper's research objective, main findings, significant limitations, unanswered questions, and supporting passages/page references.
-6. Compare papers to propose both author-stated and AI-inferred candidate gaps.
-7. Search again for evidence that each leading gap was addressed, partially addressed, or remains uncertain.
-8. Rank academic importance, strength of evidence, apparent novelty, and feasibility **separately**.
-9. Generate an HTML report and optional Excel export for human review and final approval.
+```
+topic -> queries -> discovery -> relevance* -> selection (you) -> PDF acquisition
+      -> extraction -> paper analysis -> cross-paper synthesis
+      -> statement support* -> novelty challenge* -> report -> dashboard
+```
 
-**Research integrity:** The system will never treat absence of results as proof that a topic has never been researched. Every reported gap needs traceable evidence, publication context, and a verification status.
+`*` optional evidence stages, enabled per pilot.
 
-## Repository organization
+1. **Discovery** finds papers in OpenAlex and Semantic Scholar. No PDFs are downloaded.
+2. **Relevance** (optional) asks a model whether each paper fits the topic. You select
+   the papers either way.
+3. **Acquisition and extraction** store each PDF by content hash and extract text page
+   by page. A PDF counts as the named publication only after an identity check or your
+   confirmation of that exact file.
+4. **Paper analysis** extracts objectives, findings, limitations and gaps. Every
+   quotation must be found on its physical page.
+5. **Synthesis** proposes cross-paper relationships and candidate questions that cite
+   those source claims. A response that fails validation is quarantined, not reported.
+6. **Statement support** (optional) checks each generated statement against its cited
+   quotations.
+7. **Novelty challenge** (optional) searches for studies that already answer a
+   question. The strongest outcome is "potentially underexplored within the searched
+   literature", never "novel".
+8. **Reports** (HTML, Excel, JSON) and the **dashboard** show saved results. Saved
+   verification is re-checked against the current sources each time it is shown.
 
-- **docs/** — requirements, architecture, development milestones, evaluation plan.
-- **src/discovery/** — future academic search and citation discovery.
-- **src/extraction/** — future PDF/text extraction.
-- **src/analysis/** — future per-paper and cross-paper analysis.
-- **src/verification/** — future gap re-search and classification.
-- **src/reporting/** — future HTML and Excel exports.
-- **tests/** — future automated tests and benchmark fixtures.
-- **data/** — local-only PDFs, caches, and database files (ignored by Git).
-- **reports/** — local generated HTML and Excel outputs (ignored by Git).
+Each provider request needs an approval bound to its exact inputs and an existing
+allowance, is recorded before it is sent, and is never retried automatically.
+Researcher approval of a result is a separate, recorded decision that no stage makes.
 
-## Development approach
+## What is where
 
-Build locally on Windows with Python and VS Code. Implement and test one component at a time using feature branches; keep **main** stable. Do not add pipeline code until the requirements and design are reviewed.
+| Path | Contents |
+|---|---|
+| `src/` | Application code: `discovery`, `processing`, `extraction`, `analysis`, `verification`, `research`, `reporting`, `api` |
+| `frontend/` | React dashboard |
+| `tests/`, `benchmarks/` | Offline tests and synthetic fixtures |
+| `scripts/` | Test wrapper and behavior fingerprint |
+| `docs/` | Documentation; `docs/history/` for past phases |
+| `data/` | Private research data (database, PDFs, approvals, ledgers, receipts). Not in Git |
+| `reports/` | Generated reports. Not in Git |
 
-The repository is currently **private**. Do not commit API keys, full-text PDFs, unpublished material, private notes, or generated datasets. Share public-facing results only after an explicit review of source rights and sensitive information.
+## Setup (Windows, PowerShell)
 
-See [project requirements](docs/project-requirements.md), [architecture](docs/architecture.md), [evaluation plan](docs/evaluation-plan.md), and [development plan](docs/development-plan.md).
+Requires CPython 3.15 and, for the dashboard, Node.js.
+
+```powershell
+py -3.15 -m venv "$env:LOCALAPPDATA\venvs\research-gap-discovery"
+& "$env:LOCALAPPDATA\venvs\research-gap-discovery\Scripts\python.exe" -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci          # needs the npm registry
+```
+
+With the environment activated, or with `python` replaced by the full path above:
+
+```powershell
+$env:PYTHONPATH = "src"
+```
+
+Credentials go in environment variables listed in `.env.example`. `.env` is not loaded
+automatically. See [development](docs/development.md#configuration).
+
+## Commands
+
+All commands below run offline unless marked **LIVE**. They were run on Windows
+PowerShell; exit codes are recorded in the
+[cleanup report](docs/repository-cleanup-report.md#commands-run).
+
+### Tests and checks
+
+```powershell
+.\scripts\test.ps1                              # Python suite, about 20 minutes
+.\scripts\test.ps1 test_acquisition_timeout     # one module
+python -m unittest discover -s tests            # the same suite, directly
+python scripts\fingerprint.py                   # behavior fingerprint (offline, read-only)
+.\scripts\check.ps1 <baseline-file>             # compare the fingerprint with a saved baseline
+```
+
+From `frontend/`:
+
+```powershell
+npm.cmd test
+npm.cmd run typecheck
+npm.cmd run build
+```
+
+### Dashboard
+
+```powershell
+.\start-dashboard.cmd                # opens http://127.0.0.1:<port>; runs until Ctrl+C
+.\start-dashboard.cmd --help
+```
+
+The dashboard reads saved data and makes no provider request unless started with
+`--enable-authorized-research` and given a recorded approval. It needs a built frontend
+(`npm.cmd run build`). `start-dashboard.cmd` uses the virtual environment path shown
+under Setup; set `RESEARCH_PYTHON` to use another interpreter.
+
+### Synthetic demonstrations
+
+These use invented papers and scripted provider replies. Nothing they produce is a
+research finding.
+
+```powershell
+python -m research.evidence_demo --output-root $env:TEMP\rgd-evidence-demo
+python -m research.evidence_demo --output-root $env:TEMP\rgd-evidence-demo --integrity
+python -m research.pilot_cli demo --output-root $env:TEMP\rgd-pilot-demo
+python -m research.quality_benchmark
+python -m research demo              # writes data\synthetic-demo and reports\research-intelligence-demo
+```
+
+### Research pilot
+
+The pilot is the main workflow. Preparation, previews, selection, extraction and
+reports are offline; each stage that contacts a provider is **LIVE** and needs
+`--approval` and `--ledger` files that you create and review yourself.
+
+```powershell
+python -m research.pilot_cli --help
+python -m research.pilot_cli prepare --help
+```
+
+Stage commands: `prepare`, `queries` (**LIVE**), `discover` (**LIVE**),
+`assess-relevance` (**LIVE**), `candidates`, `select`, `permit-pdf`, `acquire`
+(**LIVE**: downloads PDFs), `import-pdf`, `confirm-pdf`, `extract`, `analyze`
+(**LIVE**), `synthesize` (**LIVE**), `check-statements` (**LIVE**), `plan-challenges`
+(**LIVE**), `search-challenges` (**LIVE**), `assess-challenges` (**LIVE**),
+`acquire-challenge-fulltext` (**LIVE**), `record-reading`, `preview`, `status`,
+`report`, `advance`. See [pilot commands](docs/independent-pilot-backend.md).
+
+### Other commands
+
+Each prints its options with `--help`.
+
+| Command | Purpose | Network |
+|---|---|---|
+| `python -m discovery` | Metadata discovery | **LIVE** with `--approve-live-calls` |
+| `python -m processing` | Acquire, import, extract or analyze one paper | `acquire` and `analyze` are **LIVE** |
+| `python -m research` | Older single-command workflow: `run`, `demo`, `report`, `review`, `backup` | `run` is **LIVE** with `--approve-live` |
+| `python -m research.end_to_end` | Report from saved benchmark drafts | offline |
+| `python -m research.segment_review` | Offline review of saved paper segments | offline |
+| `python -m research.consolidation` | Consolidation diagnosis | `resume-once` is **LIVE** |
+| `python -m research.span_replay` | Replay a rejected v6 response under a recovery policy | offline |
+| `python -m research.recovered_import` | Import an audited replay | offline |
+| `python -m research.session_recovery` | Correct a quarantined session response | offline |
+| `python -m research.external_review` | Validate or import external drafts | offline |
+| `python -m analysis.rejected_capture` | Locate or clean private rejected-response captures | offline |
+| `python -m api` | Dashboard server (what `start-dashboard.cmd` runs) | offline |
+
+One-time commands that have already run and refuse to run again
+(`research.model_test`, `research.flash_lite_test`, `research.synthesis_reliability`,
+`research.synthesis_v3`, `research.synthesis_v4`, `research.v4_evaluation`) are listed
+in [compatibility](docs/compatibility.md#one-time-commands).
+
+## Current limits
+
+- A synthesis request must fit in 180,000 bytes. The five-paper pilot's request is
+  166,866 bytes. Larger paper sets need batched synthesis, which is not implemented.
+- Whether the provider accepts the `minItems` schema constraint added in synthesis v5.1
+  is unverified until the next authorized request.
+- Scope checks rely on what the model declares about a study. They do not detect a
+  dimension the model leaves out.
+- Benchmarks use scripted replies and do not measure model accuracy.

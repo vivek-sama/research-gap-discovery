@@ -1,0 +1,2 @@
+# Pure-Python fallback verified on Windows x64 / CPython 3.15.2.
+pypdf==6.21.4

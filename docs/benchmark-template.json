@@ -1,0 +1,54 @@
+{
+  "purpose": "Starting titles supplied by the researcher; bibliographic metadata and human answers are unverified. Copy into ignored data/ before annotating. Never send human annotations to the analysis model.",
+  "papers": [
+    {
+      "title": "Data-Driven Investors",
+      "year": null,
+      "authors": [],
+      "doi": null,
+      "source_urls": [],
+      "pdf_urls": [],
+      "publication_status": ["unknown"],
+      "human_annotations": {"pdf_version": null, "objective": null, "main_findings": [], "author_limitations": [], "unanswered_questions": [], "supporting_evidence": [], "confidence_notes": null}
+    },
+    {
+      "title": "Building Trust in AI-Driven Venture Capital Decisions",
+      "year": null,
+      "authors": [],
+      "doi": null,
+      "source_urls": [],
+      "pdf_urls": [],
+      "publication_status": ["unknown"],
+      "human_annotations": {"pdf_version": null, "objective": null, "main_findings": [], "author_limitations": [], "unanswered_questions": [], "supporting_evidence": [], "confidence_notes": null}
+    },
+    {
+      "title": "A Fused Large Language Model for Predicting Startup Success",
+      "year": null,
+      "authors": [],
+      "doi": null,
+      "source_urls": [],
+      "pdf_urls": [],
+      "publication_status": ["unknown"],
+      "human_annotations": {"pdf_version": null, "objective": null, "main_findings": [], "author_limitations": [], "unanswered_questions": [], "supporting_evidence": [], "confidence_notes": null}
+    },
+    {
+      "title": "Startup Evaluations with Generative Artificial Intelligence",
+      "year": null,
+      "authors": [],
+      "doi": null,
+      "source_urls": [],
+      "pdf_urls": [],
+      "publication_status": ["unknown"],
+      "human_annotations": {"pdf_version": null, "objective": null, "main_findings": [], "author_limitations": [], "unanswered_questions": [], "supporting_evidence": [], "confidence_notes": null}
+    }
+  ],
+  "evidence_annotation_format": {"physical_pdf_page": null, "printed_page_label": null, "section": null, "short_exact_quote": null},
+  "comparison_protocol": {
+    "human_annotation_before_model_output": true,
+    "gap_matching": "Record equivalent/not-equivalent decisions and adjudication notes for at most three major questions per paper.",
+    "counts_to_record": ["human_major_gaps", "model_candidate_gaps", "matched_gaps", "supported_candidates", "correct_quotes_and_pages", "fabricated_or_wrong_attributions"],
+    "precision": null,
+    "recall": null,
+    "instruction": "Compute measured counts and denominators only after actual PDFs and independent human annotations are available. No metrics have been measured."
+  }
+}
