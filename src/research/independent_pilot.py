@@ -161,16 +161,30 @@ class Pilot(EvidenceStages):
         path=self.store.local_path(a["pdf_path"])
         if digest(path.read_bytes()) != a["content_hash"]:
             raise ProcessingError("The original acquired PDF changed; it will not be overwritten.")
+        from research.corrected_sources import selected_extraction
+        selected=selected_extraction(self,paper)
+        if selected is not None:
+            if selected["content_hash"]!=a["content_hash"]:
+                raise ProcessingError("The selected corrected source belongs to another PDF version.")
+            return selected
         from analysis.status import latest_analysis
         la=latest_analysis(self.store,pid)
         v=la.get("extraction_version") if (la and la.get("extraction_version")) else None
+        if v and self.store.get("corrected_source",pid,v,a["content_hash"]):
+            raise ProcessingError("A corrected source requires an explicit linked-pilot source selection.")
         e=self.store.get("extraction",pid,version=v,content_hash=a["content_hash"])
         if not e or e["content_hash"] != a["content_hash"] or [p["page_number"] for p in e["pages"]] != list(range(1,inspect_pdf(path.read_bytes())[0]+1)):
             raise ProcessingError("Extract this exact PDF and preserve all physical pages before analysis.")
         return e
 
+    def _segment_chars(self, paper):
+        from research.corrected_sources import bindings
+        return bindings(self).get(paper_id(paper),{}).get("segment_chars",self.record()["segment_chars"])
+
     def _analysis_plan(self):
         r=self.record();result=[]
+        if r.get("source_selections") and self.analysis_contract!=SPAN_CONTRACT:
+            raise ProcessingError("Corrected-source pilots require the explicit individual-paper-v6 contract.")
         if r.get("model")!=MODEL or r.get("request_profile")!=PROFILE:
             raise ProcessingError("This pilot's model configuration is unsupported; incompatible caches cannot be reused.")
         for paper in self._papers():
@@ -179,9 +193,10 @@ class Pilot(EvidenceStages):
             except (ProcessingError,OSError):
                 if self.available_only:continue
                 raise
-            chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
-            version,final,key=analysis_keys(paper,e,chunks,r["segment_chars"],MODEL,PROFILE,contract_version=self.analysis_contract)
-            analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract)
+            size=self._segment_chars(paper)
+            chunks=analysis_segments(paper,e,size,self.analysis_contract)
+            version,final,key=analysis_keys(paper,e,chunks,size,MODEL,PROFILE,contract_version=self.analysis_contract)
+            analyzer=PaperAnalyzer(self.store,None,"preview",MODEL,segment_chars=size,request_profile=PROFILE,contract_version=self.analysis_contract)
             bodies=[analyzer.body(analysis_payload(paper,e,chunk,i,len(chunks),self.analysis_contract)) for i,chunk in enumerate(chunks)]
             sizes=[len(json.dumps(b).encode()) for b in bodies]
             if any(size>180_000 for size in sizes):raise ProcessingError("Analysis request exceeds its byte bound; select smaller explicit segments before authorizing, without truncating text.")
@@ -190,11 +205,16 @@ class Pilot(EvidenceStages):
                 "segments":len(chunks),"consolidation_requests":int(len(chunks)>1),"segment_version":version,
                 "analysis_version":final,"input_key":key,"segment_request_sha256":[signature(b) for b in bodies]})
             result[-1]["segment_request_bytes"]=sizes
+            if r.get("source_selections"):
+                result[-1]["segment_chars"]=size
         if self.analysis_paper_id is not None and not result:
             raise ProcessingError("The selected analysis paper has no verified complete extraction.")
         return result
 
     def _completed_analysis(self,item,paper):
+        from research.corrected_sources import bindings, pinned_analysis
+        if bindings(self).get(item["paper_id"],{}).get("analysis_reference"):
+            return pinned_analysis(self,item,paper)
         value=self.store.get('analysis',item['paper_id'],item['analysis_version'],item['input_key'])
         if value:
             return validate_completion(value,item['paper_id'],self._extraction(paper),MODEL,
@@ -206,8 +226,11 @@ class Pilot(EvidenceStages):
 
     def _service(self):
         r=self.record()
-        return ResearchService(self.store.data_dir,self.reports_dir,synthetic=r["synthetic"],
+        service=ResearchService(self.store.data_dir,self.reports_dir,synthetic=r["synthetic"],
             label="Independent pilot",segment_chars=r["segment_chars"],paper_ids=r["selected"])
+        from research.corrected_sources import bindings
+        if bindings(self):service.pilot_source_id=self.ident
+        return service
 
     def _session_fields(self):
         r=self.record()
@@ -275,16 +298,19 @@ class Pilot(EvidenceStages):
             papers={paper_id(p):p for p in self._papers()}
             for item in inputs["papers"]:
                 paper=papers[item["paper_id"]]
-                e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract);saved=[]
+                size=self._segment_chars(paper)
+                e=self._extraction(paper);chunks=analysis_segments(paper,e,size,self.analysis_contract);saved=[]
                 for i,chunk in enumerate(chunks):
                     checkpoint=self.store.get("analysis_segment",item["paper_id"],item["segment_version"],_chunk_key(item["input_key"],i,chunk))
                     if checkpoint:
-                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,r["segment_chars"],contract_version=self.analysis_contract);saved.append(i+1)
+                        validate_checkpoint(checkpoint,item["paper_id"],e,chunks,i,size,contract_version=self.analysis_contract);saved.append(i+1)
                 completed=self._completed_analysis(item,paper)
                 progress.append({"paper_id":item["paper_id"],"completed_segments":saved,
                     "missing_segments":[i+1 for i in range(len(chunks)) if i+1 not in saved],"analysis_completed":bool(completed),
                     "remaining_requests_upper_bound":0 if completed else len(chunks)-len(saved)+item["consolidation_requests"]})
             preview["checkpoint_progress"]=progress  # Informational; does not change the approved source scope.
+            if r.get("source_selections"):
+                preview["request_ceiling"]=sum(p["remaining_requests_upper_bound"] for p in progress)
         return preview
 
     def _gate(self, stage, approval, ledger):
@@ -468,22 +494,28 @@ class Pilot(EvidenceStages):
         self._stage("analysis","running",scope=scope)
         for item in preview["inputs"]["papers"]:
             paper=papers[item["paper_id"]]
-            e=self._extraction(paper);chunks=analysis_segments(paper,e,r["segment_chars"],self.analysis_contract)
-            def policy(url,params,body,p=paper,i=item,ex=e,ch=chunks):
+            if r.get("source_selections"):
+                completed=self._completed_analysis(item,paper)
+                if completed:
+                    results.append({**completed,"cache_hit":True})
+                    continue
+            size=self._segment_chars(paper)
+            e=self._extraction(paper);chunks=analysis_segments(paper,e,size,self.analysis_contract)
+            def policy(url,params,body,p=paper,i=item,ex=e,ch=chunks,segment_size=size):
                 if url!=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent" or params:raise ProcessingError("Analysis model/URL differs from approval.")
                 if signature(body) in i["segment_request_sha256"]:return
                 responses=[]
                 for j,chunk in enumerate(ch):
                     checkpoint=self.store.get("analysis_segment",i["paper_id"],i["segment_version"],_chunk_key(i["input_key"],j,chunk))
                     if not checkpoint:raise ProcessingError("Consolidation requires all original segment checkpoints.")
-                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,r["segment_chars"],contract_version=self.analysis_contract))
+                    responses.append(validate_checkpoint(checkpoint,i["paper_id"],ex,ch,j,segment_size,contract_version=self.analysis_contract))
                 expected=PaperAnalyzer(self.store,None,key,MODEL,request_profile=PROFILE,contract_version=self.analysis_contract).body(
                     {"paper_title":p.title,"catalog":make_catalog(responses,contract_version=self.analysis_contract)},SELECTION_SCHEMA,
                     CONSOLIDATION_INSTRUCTION+"\nConsolidation version: "+CONSOLIDATION_VERSION,CONSOLIDATION_OUTPUT_TOKENS)
                 if len(ch)<2 or body!=expected:raise ProcessingError("Analysis request is outside the approved source segments and exact checkpoint consolidation.")
             transport=BoundedTransport(self.store,gate,policy,opener=self.opener)
             try:
-                a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=r["segment_chars"],request_profile=PROFILE,contract_version=self.analysis_contract).analyze(
+                a=PaperAnalyzer(self.store,transport,key,MODEL,segment_chars=size,request_profile=PROFILE,contract_version=self.analysis_contract).analyze(
                     paper,e,approved=True,free_tier_confirmed=True,submission_authorized=True,allow_partial=allow_partial,
                     **({"diagnostic_capture":capture} if capture is not None else {}))
             except KeyboardInterrupt:
@@ -507,6 +539,8 @@ class Pilot(EvidenceStages):
         r=self.record();sid=r.get("session_id")
         if not sid:
             session=sessions.create(self._session_fields());sid=session["session_id"]
+            from research.corrected_sources import bind_session
+            bind_session(self,sid)
             r=self.record();r["session_id"]=sid;self._save(r)
         current=sessions._get(sid)
         if not current.get("execution_id"):sessions.start(sid,{"revision":current["revision"]})
@@ -590,7 +624,7 @@ class Pilot(EvidenceStages):
                 execution_provenance={"source_material":"new_individual_paper_analyses","synthesis":"partial_review_not_validated_synthesis" if packet["model_result"]["execution_mode"]=="partial_review" else "saved_V5",
                     "verification":("mocked" if r["synthetic"] else "challenge_stage") if challenges else "not_run"})
             from analysis.review import prepare_review
-            run["segment_reviews"]=[prepare_review(self.store,item["paper_id"],segment_chars=r["segment_chars"],source_version=item["segment_version"]) for item in self._analysis_plan()]
+            run["segment_reviews"]=[prepare_review(self.store,item["paper_id"],segment_chars=item.get("segment_chars",r["segment_chars"]),source_version=item["segment_version"]) for item in self._analysis_plan()]
             run.update(pilot={"pilot_id":self.ident,"selected":r["selected"],"selection_reason":r["selection_reason"],"stages":r["stages"],"model":MODEL,"request_profile":PROFILE})
             run["execution_notice"]=("SYNTHETIC OFFLINE SOFTWARE DEMONSTRATION. " if r["synthetic"] else "")+("Independent pilot: provisional V5 research; bounded literature challenge results are model-assessed and academic interpretation remains pending." if challenges else "Independent pilot: provisional V5 research; academic interpretation and literature verification remain pending.")
             if packet["model_result"]["execution_mode"]=="partial_review":
