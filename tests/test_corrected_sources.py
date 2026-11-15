@@ -14,6 +14,7 @@ import pymupdf
 
 from analysis.paper import PaperAnalyzer
 from analysis.schema import SPAN_CONTRACT
+from analysis.source_eligibility import text_hash
 from api.service import ResearchService
 from discovery.models import Paper
 from extraction.reader import Extractor, pdf_engine
@@ -72,6 +73,7 @@ class CorrectedSourceTests(unittest.TestCase):
         self.original_plan=self.plan(self.pilot)
         content=self.store.local_path(self.store.get("acquisition",self.pid)["pdf_path"]).read_bytes()
         pages,_=Extractor(None)._pymupdf(pymupdf,content)
+        self.allow_fixture_pages(pages)
         self.candidate={**deepcopy(self.original),"extraction_version":"fixture-corrected-column-text",
                         "engine":"pymupdf","engine_version":pymupdf.VersionBind,"pages":pages}
         with pymupdf.open(stream=content,filetype="pdf") as pdf:
@@ -87,6 +89,13 @@ class CorrectedSourceTests(unittest.TestCase):
                                  paper,extraction,approved=True,free_tier_confirmed=True,submission_authorized=True)
         self.assertEqual(result["status"],"analyzed",result.get("errors"))
         return result
+
+    def allow_fixture_pages(self,pages):
+        for page in pages:
+            text=page['text']
+            page['evidence_eligibility']={'text_sha256':text_hash(text),
+                'reviewer':'SYNTHETIC fixture declaration; not a real page check',
+                'allowed':[{'start':0,'end':len(text),'text_sha256':text_hash(text),'kind':'prose'}]}
 
     def plan(self,pilot):
         return prepare_sources(pilot._service(),{**pilot._session_fields(),"synthesis_contract":v5.VERSION})
@@ -266,14 +275,28 @@ class CorrectedSourceTests(unittest.TestCase):
         other._save(r)
         with self.assertRaises(ProcessingError):other.preview("analysis")
 
-    def test_version_change_alone_invalidates_the_source_registry_and_request(self):
+    def test_corrected_version_and_eligibility_invalidate_registry_and_request(self):
         self.candidate["pages"]=deepcopy(self.original["pages"])
+        self.allow_fixture_pages(self.candidate['pages'])
         self.review["extraction_sha256"]=signature(self.candidate["pages"])
         child=self.child();before=self.original_preview["inputs"]["papers"][0]
         after=child.preview("analysis")["inputs"]["papers"][0]
         self.assertEqual(before["content_hash"],after["content_hash"])
         self.assertNotEqual(before["analysis_version"],after["analysis_version"])
         self.assertNotEqual(before["segment_request_sha256"],after["segment_request_sha256"])
+
+    def test_staging_requires_explicit_eligibility_even_without_candidate_markers(self):
+        self.candidate['pages'][0].pop('evidence_eligibility')
+        self.review['extraction_sha256']=signature(self.candidate['pages'])
+        with self.assertRaises(ProcessingError):stage(self.pilot,self.candidate,self.review)
+        self.assertEqual(self.store.list_artifacts('corrected_source'),[])
+
+    def test_precise_review_flags_cannot_be_overridden_by_allowed_prose(self):
+        self.review['unreliable_regions']=[{'physical_page':1,'start_offset':0,'end_offset':3,
+            'must_not_support_verified_claims':True}]
+        with self.assertRaisesRegex(ProcessingError,'explicit excluded range'):
+            stage(self.pilot,self.candidate,self.review)
+        self.assertEqual(self.store.list_artifacts('corrected_source'),[])
 
     def test_declared_resolution_does_not_substitute_for_image_dimensions(self):
         self.review["pages"][0]["dpi"]=300

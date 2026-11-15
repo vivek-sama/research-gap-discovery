@@ -11,9 +11,38 @@ import struct
 
 from analysis.review import artifact_rows
 from analysis.schema import SPAN_CONTRACT
+from analysis.source_eligibility import validate_pages
 from processing.records import ProcessingError, digest, paper_id
 from research.fulltext_acquisition import immutable
 from research.synthesis_quarantine import signature
+
+
+def _review_regions(extraction, review):
+    """Prevent allowed ranges from overriding already precisely flagged defects.
+
+    Qualitative notes supply no usable offsets. Only independently established
+    positive prose/table ranges may be declared around those unknown regions.
+    """
+    if not isinstance(review,dict):
+        raise ProcessingError('Evidence eligibility requires an intact page-review manifest.')
+    pages={p['page_number']:p for p in extraction['pages']}
+    notes=review.get('unreliable_regions',[])
+    if not isinstance(notes,list):
+        raise ProcessingError('Unreliable-region review notes must be a list.')
+    for note in notes:
+        if not isinstance(note,dict):
+            raise ProcessingError('Unreliable-region review note is invalid.')
+        if note.get('must_not_support_verified_claims') is not True:continue
+        number=note.get('physical_page')
+        if type(number) is not int or number not in pages:
+            raise ProcessingError('Unreliable-region review note has no physical page.')
+        if 'start_offset' not in note and 'end_offset' not in note:continue
+        a,b=note.get('start_offset'),note.get('end_offset')
+        page=pages[number]
+        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(page['text'])
+                or not any(r['start'] <= a < b <= r['end']
+                           for r in page['evidence_eligibility'].get('excluded',[]))):
+            raise ProcessingError('A precisely flagged source defect needs an explicit excluded range.')
 
 
 def _review_images(store, extraction, review, *, saved=False):
@@ -79,6 +108,9 @@ def stage(pilot, extraction, review):
     if (digest(content) != acquired["content_hash"] or encrypted
             or [p.get("page_number") for p in pages] != list(range(1, count + 1))):
         raise ProcessingError("Corrected text must preserve the intact PDF and every physical page.")
+    validate_pages(pages,required=True)
+    _review_regions(extraction,review)
+    extraction['evidence_eligibility_required']=True
     build_registry(pid, extraction)
     version = extraction["extraction_version"]
     if pilot.store.get("extraction", pid, version, acquired["content_hash"]):
@@ -111,6 +143,8 @@ def ready(store, pid, version, checksum):
             or record["extraction"].get("content_hash") != checksum
             or record["extraction"].get("extraction_version") != version):
         raise ProcessingError("Corrected extraction has no intact, complete image-review record.")
+    validate_pages(record['extraction']['pages'],required=True)
+    _review_regions(record['extraction'],record['page_review'])
     _review_images(store, record["extraction"], record["page_review"], saved=True)
     return record
 

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from .evidence import compact
+from .source_eligibility import quote_allowed
 from .schema import LEGACY_CONTRACT,QUOTATION_CONTRACT,LONG_QUOTE_CONTRACTS,ValidationFailure,issue,validate_response
 
 KNOWN_FIELDS={"research_objective","main_findings","limitations","future_research","gaps",
@@ -57,6 +58,8 @@ def validate_source_quotes(value,pages,*,contract_version=LEGACY_CONTRACT):
                             "supplied_page_characters":len(source[e["page_number"]]),
                             "matching_policy":"unicode-whitespace-collapse-v1"}
                     errors.append(issue(at+".quote","quote_not_found",{"source":"exact passage on stated physical PDF page"},e["quote"],**metadata))
+                elif not quote_allowed(pages,e['page_number'],e['quote']):
+                    errors.append(issue(at+'.quote','source_region_ineligible',{'source':'reviewed prose/table'},e['quote']))
     if errors:
         failure=ValidationFailure(errors);failure.code="invalid_citations";raise failure
     return value

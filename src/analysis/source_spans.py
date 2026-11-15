@@ -9,6 +9,7 @@ import json
 import re
 
 from processing.records import ProcessingError
+from . import source_eligibility
 from .schema import ANALYSIS_SCHEMA,SPAN_CONTRACT,ValidationFailure,issue,validate_response
 
 POLICY='page-local-sentences-clauses-v1'
@@ -76,6 +77,7 @@ def build_registry(ident,extraction):
         raise ProcessingError('Source-span registry requires complete text with original sequential physical PDF pages.')
     if sum(len(p['text']) for p in pages)>MAX_SOURCE_CHARACTERS:
         raise ProcessingError('Source-span input exceeds the extraction bound; no text was truncated.')
+    eligibility=source_eligibility.validate_pages(pages,required=source_eligibility.required(extraction))
     source_hash=digest(pages)
     registry={'policy':POLICY,'paper_id':ident,'source_pdf_sha256':extraction['content_hash'],
         'extraction_version':extraction['extraction_version'],'source_extraction_sha256':source_hash,
@@ -97,6 +99,9 @@ def build_registry(ident,extraction):
                     row={'paper_id':ident,'page_number':number,'text':passage,'start':a,'end':b,
                         'source_pdf_sha256':extraction['content_hash'],'source_extraction_sha256':source_hash,
                         'source_page_sha256':page_hash,'span_content_sha256':text_hash(passage),'boundary':boundary}
+                    if eligibility:
+                        row['evidence_eligible']=(source_eligibility.range_allowed(page,a,b)
+                            and source_eligibility.quote_allowed([page],number,passage))
                     sid='sp-'+digest([POLICY,ident,extraction['content_hash'],source_hash,number,a,b,row['span_content_sha256']])[:24]
                     if sid in registry['spans'] and registry['spans'][sid]!=row:
                         raise ProcessingError('Source-span identity collision; registry was not substituted.')
@@ -132,12 +137,15 @@ def span_chunks(registry,raw_chunks):
         group=[]
         for fragment in chunk:
             for sid,span in registry['spans'].items():
+                if span.get('evidence_eligible') is False:continue
                 if span['page_number']==fragment['page_number'] and fragment['start']<=span['start']<fragment['end']:
                     if sid in seen:raise ProcessingError('Source-span segmentation repeats an identifier.')
                     seen.add(sid)
                     group.append({'span_id':sid,**{k:span[k] for k in ('page_number','start','end','text')}})
         if group:result.append(group)
-    if seen!=set(registry['spans']):raise ProcessingError('Source-span segmentation omitted source evidence.')
+    expected={sid for sid,span in registry['spans'].items() if span.get('evidence_eligible') is not False}
+    if seen!=expected:raise ProcessingError('Source-span segmentation omitted source evidence.')
+    if not result:raise ProcessingError('No reviewed source spans are eligible for analysis.')
     return result
 
 
@@ -211,6 +219,7 @@ def materialize(value,registry,extraction,allowed_ids):
                 if not isinstance(sid,str) or sid not in allowed:_fail(at,'invalid_span_id',sid)
                 if sid in seen:_fail(at,'duplicate_span_id',sid)
                 seen.add(sid);span=registry['spans'][sid]
+                if span.get('evidence_eligible') is False:_fail(at,'source_region_ineligible',sid)
                 passages.append({'quote':span['text'],'page_number':span['page_number']})
                 audit.append({'path':f'{path}.evidence[{j}]','span_id':sid,**deepcopy(span)})
             restored.append({**{k:item[k] for k in fields},'evidence':passages})

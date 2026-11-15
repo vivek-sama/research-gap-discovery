@@ -19,6 +19,40 @@ corrected candidate retains the usual extraction fields, including `paper_id`,
 `paper`, `content_hash`, `extraction_version`, `engine: "pymupdf"`, `status:
 "extracted"`, and `pages`.
 
+Each corrected page also needs `evidence_eligibility`: a `text_sha256` (SHA-256
+of the exact UTF-8 page text), a self-identified `reviewer`, and an `allowed`
+list. Each allowed region has `start`, `end` (exclusive Unicode character
+offsets), `text_sha256` of that exact substring, and `kind` (`prose` or
+`results_table`). An optional `excluded` list uses the same bounds/hash and
+a `reason`. Regions must not overlap. Precisely bounded `unreliable_regions`
+in the page-review manifest must be covered by explicit excluded ranges;
+allowed prose declarations cannot override those flags. Missing/stale/ambiguous declarations
+block use. An explicit empty allowed list permits no evidence on that page.
+
+Allow only exact passages whose classification and fidelity are established by
+existing image review. Do not infer boundaries from a successful text match.
+Where a qualitative defect note lacks precise bounds, leave the surrounding
+unclassified material ineligible until its bounds can be established. Never
+allow equations, proofs, algorithms, figure-dependent material or references
+merely because they occur on a reviewed page. Valid author prose and verified
+results tables on mixed pages may have their own separate allowed ranges.
+
+The original text and complete registry are retained. Only spans entirely
+inside one allowed region enter corrected-source analysis requests; direct
+span selection, final quote validation and catalog construction recheck the
+restriction. Repeated quote locations are ambiguous and rejected. Eligibility
+is a technical input restriction, never semantic verification or academic
+approval. Claims depending on omitted technical material remain unestablished
+and require researcher review, even if nearby prose matches exactly.
+
+Staging requires this policy and binds `evidence_eligibility_required: true`.
+Known corrected-candidate provenance without complete eligibility also blocks
+registry construction. Existing historical extractions without this opt-in
+metadata retain their original location-only semantics and stored statuses;
+this does not certify their academic suitability. Recompute the page-array
+digest and request previews after adding ranges. Existing page checks and
+researcher confirmations cannot be inferred from these declarations.
+
 The page-review JSON records:
 
 ```json

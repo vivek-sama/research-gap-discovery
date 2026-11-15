@@ -432,6 +432,8 @@ class PaperAnalyzer:
                 base.update(validated)  # Keep diagnostics visible, never as a usable completion artifact.
                 raise AnalysisFailure("Selected consolidation citations do not match the original physical PDF pages. Check source evidence or use explicit researcher review; no completed analysis was saved.", "invalid_citations")
             warnings = list(extraction.get("warnings", []))
+            if any('evidence_eligibility' in p for p in pages):
+                warnings.append('Only reviewed prose/table regions were selectable; excluded text cannot establish support.')
             warnings.append("Quote matching verifies text location only. Findings, explicit attribution, inferred questions and importance require human review.")
             if self.contract_version==RECOVERY_CONTRACT:
                 base["quote_recovery_audit"] = recovery_audits
