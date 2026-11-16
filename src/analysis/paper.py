@@ -57,6 +57,7 @@ def analysis_keys(paper, extraction, chunks, segment_chars, model, request_profi
 
 
 def analysis_segments(paper,extraction,size,contract):
+    _require_eligible_context_contract(extraction,contract)
     chunks=segments(extraction['pages'],size=size)
     if contract==SPAN_CONTRACT:
         return source_spans.span_chunks(source_spans.build_registry(paper_id(paper),extraction),chunks)
@@ -64,11 +65,19 @@ def analysis_segments(paper,extraction,size,contract):
 
 
 def analysis_payload(paper,extraction,chunk,index,total,contract):
+    _require_eligible_context_contract(extraction,contract)
     if contract==SPAN_CONTRACT:
         return source_spans.request_payload(paper,extraction,chunk,index,total,
             source_spans.build_registry(paper_id(paper),extraction))
     return {"paper_title":paper.title,"scope":extraction['analysis_scope'],"segment":index+1,
             "segments":total,"source_fragments":chunk}
+
+
+def _require_eligible_context_contract(extraction,contract):
+    from .source_eligibility import validate_pages,required
+    active=validate_pages(extraction['pages'],required=required(extraction))
+    if active and contract!=SPAN_CONTRACT:
+        raise ProcessingError('Eligibility-bearing sources require the source-span context renderer; no source text was submitted.')
 
 
 def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_chars, *, contract_version=LEGACY_CONTRACT):
@@ -83,7 +92,7 @@ def validate_checkpoint(checkpoint, ident, extraction, chunks, index, segment_ch
     if contract_version==SPAN_CONTRACT:
         registry=source_spans.build_registry(ident,extraction)
         restored,audit=source_spans.materialize(checkpoint.get('span_selection_response'),registry,extraction,
-            [f['span_id'] for f in chunks[index]])
+            [f['span_id'] for f in chunks[index] if 'span_id' in f])
         if restored!=value or audit!=checkpoint.get('source_span_audit'):
             raise AnalysisFailure('Saved source-span selections or provenance changed; no checkpoint was reused.','checkpoint_mismatch')
     return value
@@ -150,7 +159,8 @@ def _validate_span_completion(cached,extraction,raw):
             raise ValueError()
         responses=[]
         for i,row in enumerate(source['segments']):
-            value,audit=source_spans.materialize(row['selection_response'],registry,extraction,[f['span_id'] for f in chunks[i]])
+            value,audit=source_spans.materialize(row['selection_response'],registry,extraction,
+                [f['span_id'] for f in chunks[i] if 'span_id' in f])
             if row['segment_number']!=i+1 or row['audit']!=audit:raise ValueError()
             responses.append(value)
         if len(responses)==1:expected=responses[0]
@@ -391,7 +401,9 @@ class PaperAnalyzer:
                 checkpoint = self.store.get("analysis_segment", ident, version, chunk_key)
                 if checkpoint:
                     value = validate_checkpoint(checkpoint, ident, extraction, chunks, index, self.segment_chars,contract_version=self.contract_version)
-                    if self.contract_version in STRICT_CONTRACTS:validate_source_quotes(value,chunks[index],contract_version=self.contract_version)
+                    if self.contract_version in STRICT_CONTRACTS:
+                        validate_source_quotes(value,pages if self.contract_version==SPAN_CONTRACT else chunks[index],
+                                               contract_version=self.contract_version)
                     segment_recovery = checkpoint.get("quote_recovery_audit", [])
                     span_selection=({'selection_response':checkpoint['span_selection_response'],'audit':checkpoint['source_span_audit']}
                         if self.contract_version==SPAN_CONTRACT else None)

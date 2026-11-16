@@ -54,7 +54,7 @@ class EligibilityTests(unittest.TestCase):
         self.assertEqual(self.status('Future research should test external factors.'),'verified_quote')
 
     def test_clean_table_row_is_preserved(self):
-        text='Random Forest\t71.6%\t0%'
+        text='Model\tTraditional\tMetaCost\nRandom Forest\t71.6%\t0%'
         self.pages[0].update(text=text,evidence_eligibility={'text_sha256':text_hash(text),
             'reviewer':'SYNTHETIC table check','allowed':[region(text,text,'results_table')]})
         self.assertEqual(self.status(text),'verified_quote')

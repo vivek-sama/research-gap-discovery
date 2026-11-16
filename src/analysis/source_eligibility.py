@@ -55,12 +55,27 @@ def validate_pages(pages, *, required=False):
         ordered = sorted(ranges)
         if any(a < previous[1] for previous, (a, b) in zip(ordered, ordered[1:])):
             raise ProcessingError('Evidence eligibility regions overlap; resolve ambiguity before use.')
+        omitted=policy.get('omitted_visual_regions',[])
+        if (not isinstance(omitted,list) or any(not isinstance(r,dict)
+                or type(r.get('offset')) is not int or not 0<=r['offset']<=len(text)
+                or r.get('category') not in ('figure','algorithm') for r in omitted)):
+            raise ProcessingError('Visual omissions need a physical-page offset and a figure/algorithm classification.')
     return True
 
 
 def range_allowed(page, start, end):
     return any(row['start'] <= start < end <= row['end']
                for row in page['evidence_eligibility']['allowed'])
+
+
+def span_allowed(page,start,end):
+    passage=page['text'][start:end]
+    normalized=' '.join(passage.split())
+    source=' '.join(page['text'].split())
+    at=source.find(normalized)
+    return (range_allowed(page,start,end) and len(''.join(passage.split()))>=20
+            and at>=0 and source.find(normalized,at+1)<0
+            and '[excluded:' not in passage)
 
 
 def quote_allowed(pages, number, quote):
@@ -74,7 +89,7 @@ def quote_allowed(pages, number, quote):
             return True
         page = next(p for p in pages if p['page_number'] == number)
         normalized = ' '.join(quote.split())
-        if not normalized:
+        if not normalized or '[excluded:' in normalized:
             return False
         # Keep raw offsets while reproducing the existing whitespace-only match.
         chars, offsets = [], []
@@ -88,7 +103,14 @@ def quote_allowed(pages, number, quote):
                 offsets.extend((i, i + 1) for i in range(match.start(), match.end()))
         source = ''.join(chars).rstrip()
         start = source.find(normalized)
-        return start >= 0 and source.find(normalized, start + 1) < 0 and range_allowed(
-            page, offsets[start][0], offsets[start + len(normalized) - 1][1])
+        if start<0 or source.find(normalized,start+1)>=0:return False
+        a,b=offsets[start][0],offsets[start+len(normalized)-1][1]
+        if not range_allowed(page,a,b):return False
+        from .source_spans import eligible_pieces
+        covered=set()
+        for left,right,_ in eligible_pieces(page):
+            if left<b and a<right and span_allowed(page,left,right):
+                covered.update(range(max(a,left),min(b,right)))
+        return all(i in covered for i in range(a,b) if not page['text'][i].isspace())
     except (ProcessingError, KeyError, TypeError, AttributeError, StopIteration):
         return False
