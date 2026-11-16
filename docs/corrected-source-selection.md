@@ -45,6 +45,34 @@ is a technical input restriction, never semantic verification or academic
 approval. Claims depending on omitted technical material remain unestablished
 and require researcher review, even if nearby prose matches exactly.
 
+For sources carrying eligibility ranges, sentence/word-bounded evidence is now
+generated inside each allowed range with its original physical-page offsets.
+Extractor blank lines do not split a verified sentence into artificial pieces.
+The model request retains `source_spans` as its only citation-selectable text
+and adds `non_quotable_context` for eligible pieces with fewer than 20
+non-whitespace characters, ambiguous locations, and neutral exclusion markers.
+Both arrays are ordered and carry physical-page/start/end positions; merging
+those positions gives original reading order. Context entries have no span IDs.
+Excluded source bytes and free-form exclusion reasons are never rendered.
+Missing raster/algorithm content can be recorded as `omitted_visual_regions`
+with a page-local `offset` and `category` (`figure` or `algorithm`); only a
+neutral marker is rendered, without pretending that omitted text was extracted.
+
+Every eligible non-whitespace character must reach the request as selectable
+evidence or non-quotable context. Context cannot receive `verified_quote`,
+survive citation revalidation as support, or be selected by an invented ID.
+Reference-only request tails are folded into the previous request as neutral
+metadata, avoiding calls with no source evidence. Historical sources without
+eligibility metadata retain exactly their original registry, chunks and body.
+No response schema, model instruction or contract VERSION changes are needed.
+
+Technical `checked` acceptance concerns reviewed eligible text. A reviewed
+reference-only page may have an empty allowed set; known defects must be covered
+by reasoned exclusions or documented visual omissions. Researcher confirmation
+remains a separate record. The technical `results_table` label also covers
+verified numerical displays such as cost matrices; it does not label them as
+measured findings or resolve their academic interpretation.
+
 Staging requires this policy and binds `evidence_eligibility_required: true`.
 Known corrected-candidate provenance without complete eligibility also blocks
 registry construction. Existing historical extractions without this opt-in
