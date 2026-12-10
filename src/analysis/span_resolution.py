@@ -128,7 +128,7 @@ def replay(record,raw,paper,extraction,*,policy,segment_chars,request_profile,ex
     if len(requests)!=1:fail('$','capture_request_identity',policy=policy)
     index,chunk,body=requests[0]
     envelope=parse_json(raw.decode('utf-8'));wire=analyzer._parse_json(envelope)
-    canonical,audit=materialize(wire,registry,extraction,[f['span_id'] for f in chunk],
+    canonical,audit=materialize(wire,registry,extraction,[f['span_id'] for f in chunk if 'span_id' in f],
         expected_paper_id=ident,policy=policy,capture_id=record.get('artifact_id'),
         response_sha256=record['response_sha256'],segment_number=index+1)
     checked={'research_objective':validate_claim(canonical['research_objective'],extraction['pages'],ident,extraction['content_hash'],contract_version=SPAN_CONTRACT)}

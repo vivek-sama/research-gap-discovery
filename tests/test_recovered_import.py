@@ -8,7 +8,14 @@ import unittest
 
 from analysis.recovered import import_capture,load_source,compatible_analysis,VERSION,raw_analysis,import_recovered_segment
 from analysis.span_resolution import POLICY
-from analysis.schema import SPAN_CONTRACT
+from analysis.schema import SPAN_CONTRACT,ValidationFailure
+from analysis import source_spans as spans
+from analysis.paper import analysis_segments
+from analysis.rejected_capture import RejectedResponseStore
+from analysis.source_eligibility import text_hash
+from processing.records import paper_id
+from research.pilot_demo import Response,provider
+from test_source_spans import wire
 from analysis.review import prepare_review,draft_document,apply_review
 from analysis.status import latest_analysis,usable_analysis
 from analysis.synthesis import source_catalog
@@ -167,5 +174,112 @@ class RecoveredImportTests(unittest.TestCase):
                 authorized_by='SYNTHETIC authorization', diagnostics=self.private)
 
 
+class RecoveredSegmentEligibilityTests(unittest.TestCase):
+    """Multi-segment recovery import on eligibility-bearing and historical synthetic sources."""
+    setUp=ReplayCLITests.setUp
+    authority=ReplayCLITests.authority
+    selected=ReplayCLITests.selected
+    processed=ReplayCLITests.processed
+
+    def two_segment_paper(self,*,eligible):
+        from research.pilot_demo import TOPIC
+        from research.independent_pilot import Pilot
+        self.pilot=Pilot.create(self.store,TOPIC,queries=['soil moisture sensor reliability field plots'],synthetic=True,
+            opener=self.fake,mocked=True,extraction_engine='pypdf',reports_dir=self.root/'reports',segment_chars=1000)
+        if not eligible:
+            self.pid=self.processed(2,long=True)[0]
+        else:
+            # Evidence spans must be unique on their page, so this paper uses distinct sentences.
+            import re
+            from research.demo import synthetic_pdf
+            ids=self.selected(2);self.pid=ids[0]
+            for index,pid in enumerate(ids):
+                body=(' '.join(f'Sentence {i} about soil plot {i} reports distinct moisture reading {i}.' for i in range(40))
+                      if index==0 else 'SYNTHETIC DOCUMENT. Soil moisture sensors detected a laboratory response.')
+                path=self.root/(pid+'.pdf');path.write_bytes(synthetic_pdf(body))
+                self.pilot.import_pdf(pid,path,confirm_identity=True,confirm_permitted=True)
+            self.pilot.extract()
+            source=self.store.get('extraction',self.pid)
+            page=source['pages'][0];text=page['text']
+            def at(number):return re.search(rf'Sentence\s+{number}\s+about',text).start()
+            cut=at(4);tiny=at(7);resume=at(20)
+            def region(a,b,**extra):return {'start':a,'end':b,'text_sha256':text_hash(text[a:b]),**extra}
+            page['evidence_eligibility']={'text_sha256':text_hash(text),'reviewer':'SYNTHETIC declaration; not a page review',
+                'allowed':[region(0,cut,kind='prose'),region(tiny,tiny+len('Sentence 7'),kind='prose'),region(resume,len(text),kind='prose')],
+                'excluded':[region(cut,tiny,reason='SYNTHETIC excluded region')]}
+            self.store.put('extraction',self.pid,source['extraction_version']+':synthetic-eligibility',source['content_hash'],
+                {**source,'extraction_version':source['extraction_version']+':synthetic-eligibility','evidence_eligibility_required':True})
+            self.excluded=(cut,tiny)
+        self.pilot=Pilot(self.store,self.pilot.ident,opener=self.fake,mocked=True,analysis_contract=SPAN_CONTRACT,analysis_paper_id=self.pid)
+        paper=next(p for p in self.pilot._papers() if paper_id(p)==self.pid)
+        self.extraction=self.pilot._extraction(paper)
+        self.chunks=analysis_segments(paper,self.extraction,1000,SPAN_CONTRACT)
+        self.registry=spans.build_registry(self.pid,self.extraction)
+        self.assertGreaterEqual(len(self.chunks),2)
+
+    def capture(self,cited):
+        """cited(payload) -> the one span id the synthetic provider cites; the response is rejected and captured."""
+        def opened(request,**kwargs):
+            payload=json.loads(json.loads(request.data)['contents'][0]['parts'][0]['text'])
+            value=wire([payload['source_spans'][0]['span_id']]);value['research_objective']['evidence_span_ids'][0]=cited(payload)
+            return Response(json.dumps(provider(value)).encode())
+        self.pilot.opener=opened;self.private=RejectedResponseStore(self.root/'private-diagnostics')
+        with patch('analysis.rejected_capture.default_directory',return_value=self.private.directory):
+            result=self.pilot.analyze(*self.authority('analysis'),capture_rejected=True)[0]
+        self.assertEqual(result['status'],'analysis_failed')
+        return result['diagnostic_capture']['artifact_id']
+
+    def do_import(self,capture_id):
+        return import_recovered_segment(self.store,capture_id,policy=POLICY,authorized_by='SYNTHETIC segment import authorization',diagnostics=self.private)
+
+    def test_eligibility_bearing_segment_with_context_items_imports(self):
+        self.two_segment_paper(eligible=True)
+        self.assertTrue(any('span_id' not in f for f in self.chunks[0]),'fixture must put non-quotable context in segment 1')
+        capture_id=self.capture(lambda payload:payload['source_spans'][0]['span_id'][3:])
+        checkpoint=self.do_import(capture_id)
+        self.assertEqual(checkpoint['recovery_audit']['canonicalizations_count'],1)
+        self.assertEqual(checkpoint['segment_number'],1);self.assertEqual(checkpoint['total_segments'],len(self.chunks))
+        self.assertEqual(checkpoint['page_fragments'],[{k:f[k] for k in ('page_number','start','end')} for f in self.chunks[0]])
+        allowed={f['span_id'] for f in self.chunks[0] if 'span_id' in f}
+        self.assertTrue(all(s['span_id'] in allowed and s['evidence_eligible'] for s in checkpoint['source_span_audit']['selections']))
+        stored=self.store.list_artifacts('analysis_segment')
+        self.assertEqual(len(stored),1);self.assertEqual(len(self.store.events('analysis_segment_recovery_import',self.pid)),1)
+
+    def context_span(self):
+        """Registry identity of a segment-1 non-quotable context item (a tiny reviewed fragment)."""
+        return next(sid for sid,s in self.registry['spans'].items() if s['boundary'].startswith('eligible_range')
+                    and not s['evidence_eligible'] and any(f.get('context_kind') and (f['start'],f['end'])==(s['start'],s['end']) for f in self.chunks[0]))
+
+    def excluded_span(self):
+        """Registry identity of a base span inside the excluded region."""
+        return next(sid for sid,s in self.registry['spans'].items() if not s['boundary'].startswith('eligible_range')
+                    and self.excluded[0]<=s['start']<self.excluded[1])
+
+    def test_context_item_or_excluded_region_span_id_is_still_rejected(self):
+        for label,pick,bare in (('context bare',self.context_span,True),('context canonical',self.context_span,False),
+                                ('excluded bare',self.excluded_span,True),('excluded canonical',self.excluded_span,False)):
+            with self.subTest(label):
+                self.setUp();self.two_segment_paper(eligible=True)
+                submitted=pick();submitted=submitted[3:] if bare else submitted
+                capture_id=self.capture(lambda payload,s=submitted:s)
+                before=self.store.path.read_bytes()
+                with self.assertRaises(ValidationFailure) as caught:self.do_import(capture_id)
+                self.assertEqual(caught.exception.diagnostics[0]['category'],'out_of_segment_span_id')
+                self.assertEqual(self.store.path.read_bytes(),before)
+                self.assertEqual(self.store.list_artifacts('analysis_segment'),[])
+                self.assertEqual(self.store.events('analysis_segment_recovery_import',self.pid),[])
+
+    def test_historical_source_without_eligibility_imports_as_before(self):
+        self.two_segment_paper(eligible=False)
+        self.assertFalse(any('evidence_eligibility' in p for p in self.extraction['pages']))
+        self.assertTrue(all('span_id' in f for chunk in self.chunks for f in chunk))
+        capture_id=self.capture(lambda payload:payload['source_spans'][0]['span_id'][3:])
+        checkpoint=self.do_import(capture_id)
+        self.assertEqual(checkpoint['recovery_audit']['canonicalizations_count'],1)
+        self.assertEqual(checkpoint['page_fragments'],[{k:f[k] for k in ('page_number','start','end')} for f in self.chunks[0]])
+        self.assertTrue(all('evidence_eligible' not in s for s in checkpoint['source_span_audit']['selections']))
+        self.assertEqual(len(self.store.list_artifacts('analysis_segment')),1)
+
+
 def load_tests(loader,tests,pattern):
-    return loader.loadTestsFromTestCase(RecoveredImportTests)
+    return unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in (RecoveredImportTests,RecoveredSegmentEligibilityTests))
