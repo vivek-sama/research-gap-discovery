@@ -117,6 +117,8 @@ def prepare_sources(service, session):
     specs = context["specifications"]
     inventory, analyses, missing = [], [], []
     metadata = service.metadata()
+    from research.corrected_sources import resolved_sources
+    selected_sources = resolved_sources(service, session)
     for pid in specs["paper_ids"]:
         if pid not in metadata:
             raise ProcessingError("A selected paper is outside this workspace.")
@@ -126,13 +128,14 @@ def prepare_sources(service, session):
             if type(paper.get("year")) is not int or not specs["year_from"] <= paper["year"] <= specs["year_to"]:
                 raise ProcessingError("A selected paper is outside the requested publication years.")
             acquisition, path = service._pdf(pid)
-            extraction = service.store.get("extraction", pid, content_hash=acquisition["content_hash"])
+            bound = selected_sources.get(pid)
+            extraction = bound[0] if bound else service.store.get("extraction", pid, content_hash=acquisition["content_hash"])
             count, encrypted = inspect_pdf(path.read_bytes())
             if (not extraction or encrypted or extraction.get("status") not in {"extracted", "partial"}
                     or [p.get("page_number") for p in extraction.get("pages", [])] != list(range(1, count + 1))):
                 raise ProcessingError("Saved extraction is missing or its physical page mapping is incomplete.")
-            analysis = latest_analysis(service.store, pid)
-            external = external_source(service.store, pid)
+            analysis = bound[1] if bound else latest_analysis(service.store, pid)
+            external = None if bound else external_source(service.store, pid)
             usable = usable_analysis(analysis) and analysis["content_hash"] == acquisition["content_hash"]
             if usable:
                 analyses.append(analysis)

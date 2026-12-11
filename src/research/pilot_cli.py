@@ -30,7 +30,7 @@ def main(argv=None):
     prepare.add_argument("--expansion-seeds",type=int,default=0);prepare.add_argument("--segment-chars",type=int,default=48000)
     prepare.add_argument("--assess-relevance",action="store_true",help="Opt in: require a separately approved model relevance stage before researcher selection.")
     prepare.add_argument("--constraint",action="append",default=[],help="Optional research constraint given to the relevance stage.")
-    for name in (*GATED,"configure-evidence","record-reading","prepare-fulltext-followup","status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision"):
+    for name in (*GATED,"configure-evidence","record-reading","prepare-fulltext-followup","status","candidates","preview","select","permit-pdf","import-pdf","confirm-pdf","extract","queries","discover","acquire","analyze","synthesize","report","advance","sources","recover","update-plan","apply-update","history","snapshot-export","import-revision","stage-corrected-source"):
         cmd=sub.add_parser(name);cmd.add_argument("--pilot-id",required=True)
         if name in {"preview","analyze","recover","advance","synthesize","report"}:
             cmd.add_argument("--analysis-contract",choices=CONTRACTS,default=LEGACY_CONTRACT,
@@ -48,6 +48,9 @@ def main(argv=None):
         if name=="update-plan":
             cmd.add_argument("--additional-papers");cmd.add_argument("--paper-id",action="append")
             cmd.add_argument("--topic");cmd.add_argument("--segment-chars",type=int);cmd.add_argument("--output",required=True)
+            cmd.add_argument("--source-selections",help="JSON mapping of corrected extraction versions and per-paper segment sizes.")
+        if name=="stage-corrected-source":
+            cmd.add_argument("--file",required=True);cmd.add_argument("--page-review",required=True)
         if name=="apply-update":
             cmd.add_argument("--plan",required=True);cmd.add_argument("--reviewer",required=True)
             cmd.add_argument("--confirm-selection",action="store_true")
@@ -121,7 +124,9 @@ def main(argv=None):
                         write_new(args.output,result)
                     elif command=="update-plan":
                         result=propose(pilot,read_json(args.additional_papers) if args.additional_papers else (),selected=args.paper_id,
-                            topic=args.topic,segment_chars=args.segment_chars);write_new(args.output,result)
+                            topic=args.topic,segment_chars=args.segment_chars,
+                            source_selections=read_json(args.source_selections) if args.source_selections else None)
+                        write_new(args.output,result)
                     elif command=="history":result=history(pilot)
                     elif command=="snapshot-export":result=export_snapshot(pilot,args.snapshot_key)
                     else:
@@ -163,6 +168,9 @@ def main(argv=None):
                         elif command=="apply-update":
                             from research.incremental import apply_update
                             pilot=apply_update(pilot,read_json(args.plan),reviewer=args.reviewer,confirm_selection=args.confirm_selection)
+                        elif command=="stage-corrected-source":
+                            from research.corrected_sources import stage
+                            stage(pilot,read_json(args.file),read_json(args.page_review))
                         elif command=="import-revision":
                             from research.incremental import import_revision
                             import_revision(pilot,args.paper_id,args.file,confirm_revision=args.confirm_revision)

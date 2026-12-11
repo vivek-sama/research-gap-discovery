@@ -215,7 +215,7 @@ def import_recovered_segment(store, capture_id, *, policy, authorized_by, diagno
     analyzer = PaperAnalyzer(None, None, '', model, segment_chars=pilot.record()['segment_chars'], contract_version=SPAN_CONTRACT)
     wire = analyzer._parse_json(envelope)
 
-    canonical, resolution_audit = materialize(wire, registry, extraction, [f['span_id'] for f in chunk],
+    canonical, resolution_audit = materialize(wire, registry, extraction, [f['span_id'] for f in chunk if 'span_id' in f],
         expected_paper_id=pid, policy=policy, capture_id=capture_id,
         response_sha256=record['response_sha256'], segment_number=preview['segment_number'])
 
@@ -231,7 +231,7 @@ def import_recovered_segment(store, capture_id, *, policy, authorized_by, diagno
             span_idx = int(parts[2])
             resolved_wire[role][item_idx]['evidence_span_ids'][span_idx] = change['canonical_id']
 
-    restored, mat_audit = spans.materialize(resolved_wire, registry, extraction, [f['span_id'] for f in chunk])
+    restored, mat_audit = spans.materialize(resolved_wire, registry, extraction, [f['span_id'] for f in chunk if 'span_id' in f])
     if restored != canonical or mat_audit != resolution_audit['v6_materialization']:
         raise ProcessingError('Canonicalized span selection failed strict materialization recheck.')
 

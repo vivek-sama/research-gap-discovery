@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 
 from analysis.evidence import FIELD_CLAIM, compact
+from analysis import source_eligibility
 from analysis.schema import LONG_QUOTE_CONTRACTS, quote_limit, source_contract
 from analysis.status import EXTERNAL_REVIEWED_STATUS, usable_analysis
 from processing.records import ProcessingError, now, stable_id
@@ -54,13 +55,23 @@ def source_catalog(analyses, store):
                             original_ai_analysis_status=analysis.get("original_ai_analysis_status", "completed"))
         extraction = store.get("extraction", ident, version=analysis.get("extraction_version"), content_hash=analysis["content_hash"]) or {}
         pages = {p["page_number"]: p["text"] for p in extraction.get("pages", [])}
+        eligible_source=True
+        try:
+            source_eligibility.validate_pages(extraction.get('pages',[]),
+                                             required=source_eligibility.required(extraction))
+        except ProcessingError:
+            eligible_source=False
         groups = [("gap", gap) for gap in analysis.get("gaps", [])]
         groups += [(name, claim) for name in ("main_findings", "limitations", "future_research") for claim in analysis.get(name, [])]
         for index, (kind, claim) in enumerate(groups):
             claim_id = "claim-" + stable_id(ident, analysis["content_hash"], kind, claim.get("question", claim.get("text")), index)
-            located = []
+            located = [];ineligible=False
             for passage in claim.get("evidence", []):
                 page, quote = passage.get("page_number"), passage.get("quote", "")
+                if not eligible_source or not source_eligibility.quote_allowed(extraction.get('pages',[]),page,quote):
+                    ineligible=True
+                    warnings.append(f'{ident}: a source claim cites an ineligible or unclassified region.')
+                    continue
                 if (type(page) is int and page in pages and isinstance(quote, str) and quote.strip()
                         and compact(quote) in compact(pages[page]) and len(quote) <= quote_limit(source_contract(analysis))
                         and (source_contract(analysis) not in LONG_QUOTE_CONTRACTS or len(quote.split()) <= 50)):
@@ -73,7 +84,7 @@ def source_catalog(analyses, store):
             claims[claim_id] = {"claim_id": claim_id, "paper_id": ident, "type": kind,
                                 "text": claim.get("question", claim.get("text", "")),
                                 "gap_kind": claim.get("kind"), "evidence_ids": located,
-                                "source_validation_status": claim.get("validation_status", "unverified"),
+                                "source_validation_status": 'unverified' if ineligible else claim.get("validation_status", "unverified"),
                                 "source_analysis_status": analysis["status"],
                                 "researcher_approved": claim.get("researcher_approved", False),
                                 "warnings": claim.get("warnings", [])}

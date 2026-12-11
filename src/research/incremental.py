@@ -32,7 +32,7 @@ def collection(pilot,additional=()):
     return papers,duplicates
 
 
-def propose(pilot,additional=(),*,selected=None,topic=None,segment_chars=None):
+def propose(pilot,additional=(),*,selected=None,topic=None,segment_chars=None,source_selections=None):
     r=pilot.record();papers,duplicates=collection(pilot,additional)
     selected=sorted(selected if selected is not None else r["selected"])
     if (not 2<=len(selected)<=50 or len(set(selected))!=len(selected)
@@ -47,6 +47,17 @@ def propose(pilot,additional=(),*,selected=None,topic=None,segment_chars=None):
         "model":MODEL,"request_profile":PROFILE,"duplicates":duplicates,
         "added":sorted(set(selected)-set(r["selected"])),"removed":sorted(set(r["selected"])-set(selected)),
         "requires_selection_review":True,"creates_external_authorization":False,"researcher_approved":False}
+    if source_selections is not None:
+        from research.corrected_sources import proposed_bindings
+        plan["source_selections"]=proposed_bindings(pilot,source_selections,selected,size)
+        plan["corrected_source_choices"]=deepcopy(source_selections)
+    else:
+        from research.corrected_sources import bindings, current_bindings
+        inherited=bindings(pilot)
+    if source_selections is None and inherited:
+        plan["source_selections"]={pid:entry for pid,entry in current_bindings(pilot).items() if pid in selected}
+        if size!=r["segment_chars"]:
+            raise ProcessingError("Explicit corrected-source choices are required when changing the shared segment size.")
     return {**plan,"update_key":signature(plan)}
 
 
@@ -82,19 +93,28 @@ def apply_update(pilot,plan,*,reviewer,confirm_selection=False,**options):
         raise ProcessingError("Review the exact unchanged update proposal and explicitly confirm the selection with a reviewer name.")
     # Reconstruct from original records; an edited model/contract or identity is
     # never smuggled through a user-authored JSON proposal.
-    expected=propose(pilot,plan["papers"],selected=plan["selected"],topic=plan["topic"],segment_chars=plan["segment_chars"])
+    expected=propose(pilot,plan["papers"],selected=plan["selected"],topic=plan["topic"],segment_chars=plan["segment_chars"],
+                     source_selections=plan.get("corrected_source_choices"))
     if (plan.get("model")!=MODEL or plan.get("request_profile")!=PROFILE
             or plan.get("added")!=expected["added"] or plan.get("removed")!=expected["removed"]
-            or plan.get("papers")!=expected["papers"]):raise ProcessingError("Update contents differ from the reviewed canonical collection.")
+            or plan.get("papers")!=expected["papers"]
+            or plan.get("source_selections")!=expected.get("source_selections")):
+        raise ProcessingError("Update contents differ from the reviewed canonical collection.")
     existing=pilot.store.get("pilot_revision",plan["update_key"],UPDATE_VERSION,plan["update_key"])
     if existing:return Pilot(pilot.store,existing["child_pilot_id"],reports_dir=pilot.reports_dir,**options)
-    frozen=snapshot(pilot)
+    if plan.get("source_selections"):
+        from research.corrected_sources import publish
+        source_pilot=Pilot(pilot.store,pilot.ident,reports_dir=pilot.reports_dir,analysis_contract="individual-paper-v6")
+        frozen=snapshot(source_pilot)
+        publish(source_pilot,plan["source_selections"])
+    else:frozen=snapshot(pilot)
     immutable(pilot.store,"research_snapshot",pilot.ident,SNAPSHOT_VERSION,frozen["snapshot_key"],frozen)
     r=deepcopy(pilot.record());ident="pilot-"+uuid4().hex
     r.update(pilot_id=ident,topic=plan["topic"],segment_chars=plan["segment_chars"],selected=plan["selected"],
         analysis_target=len(plan["selected"]),selection_reason="Linked selection explicitly reviewed by "+reviewer.strip(),
         parent_pilot_id=pilot.ident,parent_snapshot_key=frozen["snapshot_key"],update_key=plan["update_key"],created_at=now(),
         pdf_permissions={},identities={k:v for k,v in r["identities"].items() if k in plan["selected"]})
+    if plan.get("source_selections"):r["source_selections"]=deepcopy(plan["source_selections"])
     for name in ("session_id","continuation"):r.pop(name,None)
     discovery={**r["stages"]["discovery"].get("output",{}),"papers":plan["papers"]}
     r["stages"]={"plan":{"status":"completed","at":now()},"queries":r["stages"]["queries"],
