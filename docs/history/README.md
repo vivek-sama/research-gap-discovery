@@ -32,4 +32,5 @@ resolves one level up, at `../<name>`.
 - [Synthesis reliability: v2 execution and reporting](synthesis-reliability.md)
 - [Offline synthesis review recovery](synthesis-review-recovery.md)
 - [V3 synthesis: claim selection and deterministic citations](synthesis-v3.md)
+- [Vismara (P3) segment 2: audited prefix recovery, 2026-11-15](vismara-p3-segment2-recovery-2026-11-15.md)
 - [Root README before the repository cleanup (links adjusted for this folder)](readme-before-cleanup.md)
